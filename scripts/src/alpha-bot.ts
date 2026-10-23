@@ -142,6 +142,19 @@ async function reconcileEmbedCommands() {
       logger.info({ scope: scope.name }, "Removed the /embed command.");
     }
 
+    if (scope.name === "global") {
+      for (const command of commands.filter(
+        (item) => item.name === "embedtitle" && item.type === 1,
+      )) {
+        await rest.delete(scope.commandRoute(command.id));
+        logger.info(
+          { scope: scope.name },
+          "Removed the duplicate global /embedtitle command.",
+        );
+      }
+      continue;
+    }
+
     const existingEmbedTitle = commands.find(
       (item) => item.name === "embedtitle" && item.type === 1,
     );
