@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import {
   Client,
   Events,
@@ -7,10 +7,15 @@ import {
   Routes,
   SlashCommandBuilder,
   type APIApplicationCommand,
+  type ButtonInteraction,
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { alphaBalancesTable, db, pool } from "@workspace/db";
 import pino from "pino";
+import {
+  buildLeaderboardMessage,
+  leaderboardButtonPrefix,
+} from "./alpha-leaderboard-view";
 
 const logger = pino({ level: process.env["LOG_LEVEL"] ?? "info" });
 const insertBatchSize = 500;
@@ -35,6 +40,13 @@ function balanceCommand() {
   return new SlashCommandBuilder()
     .setName("balance")
     .setDescription("Show your current Alpha$ balance.")
+    .toJSON();
+}
+
+function leaderboardCommand() {
+  return new SlashCommandBuilder()
+    .setName("leaderboard")
+    .setDescription("Show the top Alpha$ balances in this server.")
     .toJSON();
 }
 
@@ -64,6 +76,34 @@ async function registerBalanceCommand() {
 
   await rest.post(collectionRoute, { body });
   logger.info({ guildId }, "Added the /balance command.");
+}
+
+async function registerLeaderboardCommand() {
+  const rest = new REST({ version: "10" }).setToken(token);
+  const collectionRoute = Routes.applicationGuildCommands(clientId, guildId);
+  const commands = (await rest.get(
+    collectionRoute,
+  )) as APIApplicationCommand[];
+  const existingLeaderboardCommand = commands.find(
+    (command) => command.name === "leaderboard",
+  );
+  const body = leaderboardCommand();
+
+  if (existingLeaderboardCommand) {
+    await rest.patch(
+      Routes.applicationGuildCommand(
+        clientId,
+        guildId,
+        existingLeaderboardCommand.id,
+      ),
+      { body },
+    );
+    logger.info({ guildId }, "Updated the /leaderboard command.");
+    return;
+  }
+
+  await rest.post(collectionRoute, { body });
+  logger.info({ guildId }, "Added the /leaderboard command.");
 }
 
 async function ensureBalance(userId: string) {
@@ -124,6 +164,49 @@ async function handleBalanceCommand(
   });
 }
 
+async function leaderboardMessage(ownerId: string, requestedPage: number) {
+  const guild = await client.guilds.fetch(guildId);
+  const members = await guild.members.fetch();
+  const eligibleMemberIds = [...members.values()]
+    .filter((member) => !member.user.bot)
+    .map((member) => member.id);
+
+  const entries =
+    eligibleMemberIds.length === 0
+      ? []
+      : await db
+          .select({
+            userId: alphaBalancesTable.userId,
+            balance: alphaBalancesTable.balance,
+          })
+          .from(alphaBalancesTable)
+          .where(
+            and(
+              eq(alphaBalancesTable.guildId, guildId),
+              gt(alphaBalancesTable.balance, 0),
+              inArray(alphaBalancesTable.userId, eligibleMemberIds),
+            ),
+          )
+          .orderBy(
+            desc(alphaBalancesTable.balance),
+            asc(alphaBalancesTable.userId),
+          )
+          .limit(100);
+
+  const rankedEntries = entries.map((entry) => {
+    const username = members.get(entry.userId)?.user.username;
+    if (!username) {
+      throw new Error(
+        `Eligible member ${entry.userId} was not available in the guild member list.`,
+      );
+    }
+
+    return { ...entry, username };
+  });
+
+  return buildLeaderboardMessage(ownerId, rankedEntries, requestedPage);
+}
+
 async function main() {
   const ready = new Promise<void>((resolve) => {
     client.once(Events.ClientReady, () => resolve());
@@ -141,17 +224,99 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (!interaction.isChatInputCommand()) return;
-    if (interaction.commandName !== "balance") return;
+    if (interaction.isChatInputCommand()) {
+      const commandHandler =
+        interaction.commandName === "balance"
+          ? handleBalanceCommand
+          : interaction.commandName === "leaderboard"
+            ? async (commandInteraction: ChatInputCommandInteraction) => {
+                if (commandInteraction.guildId !== guildId) {
+                  await commandInteraction.reply({
+                    content:
+                      "The Alpha$ leaderboard is only available in the configured server.",
+                    ephemeral: true,
+                  });
+                  return;
+                }
 
-    void handleBalanceCommand(interaction).catch(async (error: unknown) => {
+                await commandInteraction.deferReply();
+                await commandInteraction.editReply(
+                  await leaderboardMessage(commandInteraction.user.id, 0),
+                );
+              }
+            : undefined;
+
+      if (!commandHandler) return;
+
+      void commandHandler(interaction).catch(async (error: unknown) => {
+        logger.error(
+          { err: error, userId: interaction.user.id },
+          "Could not process an Alpha$ command.",
+        );
+
+        const reply = {
+          content: "I couldn't load that Alpha$ information. Please try again.",
+          ephemeral: true,
+        };
+
+        if (interaction.replied || interaction.deferred) {
+          await interaction.followUp(reply).catch(() => undefined);
+        } else {
+          await interaction.reply(reply).catch(() => undefined);
+        }
+      });
+      return;
+    }
+
+    if (
+      !interaction.isButton() ||
+      !interaction.customId.startsWith(`${leaderboardButtonPrefix}:`)
+    ) {
+      return;
+    }
+
+    void (async (buttonInteraction: ButtonInteraction) => {
+      if (buttonInteraction.guildId !== guildId) {
+        await buttonInteraction.reply({
+          content:
+            "The Alpha$ leaderboard is only available in the configured server.",
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const [, ownerId, requestedPageText] =
+        buttonInteraction.customId.split(":");
+
+      if (ownerId !== buttonInteraction.user.id) {
+        await buttonInteraction.reply({
+          content: "Only the person who opened this leaderboard can change pages.",
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const requestedPage = Number(requestedPageText);
+      if (!Number.isInteger(requestedPage)) {
+        await buttonInteraction.reply({
+          content: "That leaderboard page is no longer valid. Run /leaderboard again.",
+          ephemeral: true,
+        });
+        return;
+      }
+
+      await buttonInteraction.deferUpdate();
+      await buttonInteraction.editReply(
+        await leaderboardMessage(ownerId, requestedPage),
+      );
+    })(interaction).catch(async (error: unknown) => {
       logger.error(
         { err: error, userId: interaction.user.id },
-        "Could not load an Alpha$ balance.",
+        "Could not update the Alpha$ leaderboard.",
       );
 
       const reply = {
-        content: "I couldn't load your Alpha$ balance. Please try again.",
+        content: "I couldn't update the leaderboard. Please try again.",
         ephemeral: true,
       };
 
@@ -166,6 +331,7 @@ async function main() {
   await client.login(token);
   await ready;
   await registerBalanceCommand();
+  await registerLeaderboardCommand();
   await seedGuildBalances();
   logger.info({ guildId }, "AlphaCollective bot is ready.");
 }
