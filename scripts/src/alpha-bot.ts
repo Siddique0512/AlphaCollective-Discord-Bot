@@ -16,6 +16,10 @@ import {
   buildLeaderboardMessage,
   leaderboardButtonPrefix,
 } from "./alpha-leaderboard-view";
+import {
+  buildEmbedTitleMessage,
+  embedTitleCommand,
+} from "./embed-command";
 
 const logger = pino({ level: process.env["LOG_LEVEL"] ?? "info" });
 const insertBatchSize = 500;
@@ -106,6 +110,65 @@ async function registerLeaderboardCommand() {
   logger.info({ guildId }, "Added the /leaderboard command.");
 }
 
+async function reconcileEmbedCommands() {
+  const rest = new REST({ version: "10" }).setToken(token);
+  const guildRoute = Routes.applicationGuildCommands(clientId, guildId);
+  const scopes = [
+    {
+      name: "server",
+      collectionRoute: guildRoute,
+      commandRoute: (commandId: string) =>
+        Routes.applicationGuildCommand(clientId, guildId, commandId),
+    },
+    {
+      name: "global",
+      collectionRoute: Routes.applicationCommands(clientId),
+      commandRoute: (commandId: string) =>
+        Routes.applicationCommand(clientId, commandId),
+    },
+  ];
+  const embedTitleBody = embedTitleCommand().toJSON();
+  let serverEmbedTitleExists = false;
+
+  for (const scope of scopes) {
+    const commands = (await rest.get(
+      scope.collectionRoute,
+    )) as APIApplicationCommand[];
+
+    for (const command of commands.filter(
+      (item) => item.name === "embed" && item.type === 1,
+    )) {
+      await rest.delete(scope.commandRoute(command.id));
+      logger.info({ scope: scope.name }, "Removed the /embed command.");
+    }
+
+    const existingEmbedTitle = commands.find(
+      (item) => item.name === "embedtitle" && item.type === 1,
+    );
+
+    if (existingEmbedTitle) {
+      await rest.patch(scope.commandRoute(existingEmbedTitle.id), {
+        body: embedTitleBody,
+      });
+      logger.info(
+        { scope: scope.name },
+        "Updated /embedtitle with optional title and text fields.",
+      );
+      if (scope.name === "server") {
+        serverEmbedTitleExists = true;
+      }
+    }
+  }
+
+  if (!serverEmbedTitleExists) {
+    await rest.post(guildRoute, { body: embedTitleBody });
+    logger.info(
+      { guildId },
+      "Added the server /embedtitle command with optional title and text fields.",
+    );
+  }
+}
+
 async function ensureBalance(userId: string) {
   await db
     .insert(alphaBalancesTable)
@@ -161,6 +224,25 @@ async function handleBalanceCommand(
 
   await interaction.reply({
     content: `Your balance is **${record.balance.toLocaleString()} Alpha$**.`,
+  });
+}
+
+async function handleEmbedTitleCommand(
+  interaction: ChatInputCommandInteraction,
+) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "Embeds can only be sent in the configured server.",
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const title = interaction.options.getString("title");
+  const text = interaction.options.getString("text");
+  await interaction.reply({
+    embeds: [buildEmbedTitleMessage(title, text)],
+    allowedMentions: { parse: [] },
   });
 }
 
@@ -244,7 +326,9 @@ async function main() {
                   await leaderboardMessage(commandInteraction.user.id, 0),
                 );
               }
-            : undefined;
+            : interaction.commandName === "embedtitle"
+              ? handleEmbedTitleCommand
+              : undefined;
 
       if (!commandHandler) return;
 
@@ -332,6 +416,7 @@ async function main() {
   await ready;
   await registerBalanceCommand();
   await registerLeaderboardCommand();
+  await reconcileEmbedCommands();
   await seedGuildBalances();
   logger.info({ guildId }, "AlphaCollective bot is ready.");
 }

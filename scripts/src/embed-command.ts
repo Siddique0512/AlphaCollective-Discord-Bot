@@ -1,0 +1,46 @@
+import { EmbedBuilder, SlashCommandBuilder } from "discord.js";
+
+export function embedTitleCommand() {
+  return new SlashCommandBuilder()
+    .setName("embedtitle")
+    .setDescription("Send an embed with an optional title and text.")
+    .addStringOption((option) =>
+      option
+        .setName("title")
+        .setDescription("Optional title for the embed.")
+        .setMaxLength(256)
+        .setRequired(false),
+    )
+    .addStringOption((option) =>
+      option
+        .setName("text")
+        .setDescription("Optional text for the embed.")
+        .setMaxLength(4000)
+        .setRequired(false),
+    );
+}
+
+export function buildEmbedTitleMessage(
+  title: string | null,
+  text: string | null,
+) {
+  const embed = new EmbedBuilder().setColor(0xf4c542);
+  const normalizedTitle = title?.trim();
+  const normalizedText = text?.trim();
+
+  if (normalizedTitle) {
+    embed.setTitle(normalizedTitle);
+  }
+
+  if (normalizedText) {
+    embed.setDescription(normalizedText);
+  }
+
+  if (!normalizedTitle && !normalizedText) {
+    // Discord requires at least one visible field on an embed. A zero-width
+    // description lets both slash options remain optional.
+    embed.setDescription("\u200b");
+  }
+
+  return embed;
+}
