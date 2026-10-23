@@ -20,6 +20,14 @@ import {
   buildEmbedTitleMessage,
   embedTitleCommand,
 } from "./embed-command";
+import {
+  handleAuctionButton,
+  handleAuctionCommand,
+  handleAuctionModal,
+  registerAuctionCommand,
+  startAuctionMaintenance,
+} from "./auction-discord";
+import { auctionButtonPrefix } from "./auction-view";
 
 const logger = pino({ level: process.env["LOG_LEVEL"] ?? "info" });
 const insertBatchSize = 500;
@@ -39,6 +47,7 @@ const guildId = requiredEnv("DISCORD_GUILD_ID");
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
 });
+let stopAuctionMaintenance: (() => void) | undefined;
 
 function balanceCommand() {
   return new SlashCommandBuilder()
@@ -236,7 +245,7 @@ async function handleBalanceCommand(
   }
 
   await interaction.reply({
-    content: `Your balance is **${record.balance.toLocaleString()} Alpha$**.`,
+    content: `Your available balance is **${record.balance.toLocaleString()} Alpha$**. Alpha$ held by active auction bids is reserved separately.`,
   });
 }
 
@@ -319,6 +328,30 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "auction"
+    ) {
+      void handleAuctionCommand(interaction, client, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${auctionButtonPrefix}:`)
+    ) {
+      void handleAuctionButton(interaction, client, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId.startsWith(`${auctionButtonPrefix}:submit:`)
+    ) {
+      void handleAuctionModal(interaction, client, guildId, logger);
+      return;
+    }
+
     if (interaction.isChatInputCommand()) {
       const commandHandler =
         interaction.commandName === "balance"
@@ -430,12 +463,16 @@ async function main() {
   await registerBalanceCommand();
   await registerLeaderboardCommand();
   await reconcileEmbedCommands();
+  await registerAuctionCommand(token, clientId, guildId);
+  logger.info({ guildId }, "Registered the /auction command.");
   await seedGuildBalances();
+  stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   logger.info({ guildId }, "AlphaCollective bot is ready.");
 }
 
 async function shutdown(signal: string) {
   logger.info({ signal }, "Stopping AlphaCollective bot.");
+  stopAuctionMaintenance?.();
   client.destroy();
   await pool.end();
 }

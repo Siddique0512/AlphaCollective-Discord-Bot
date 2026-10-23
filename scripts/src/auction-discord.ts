@@ -1,0 +1,565 @@
+import {
+  ActionRowBuilder,
+  ModalBuilder,
+  PermissionFlagsBits,
+  REST,
+  Routes,
+  TextInputBuilder,
+  TextInputStyle,
+  type APIApplicationCommand,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type Client,
+  type ModalSubmitInteraction,
+} from "discord.js";
+import type { Logger } from "pino";
+import { auctionCommand } from "./auction-command";
+import {
+  AuctionError,
+  cancelAuction,
+  cancelAuctionBid,
+  createAuction,
+  editAuction,
+  getAuction,
+  getAuctionBids,
+  getOpenAuctionsDue,
+  getTreasuryBalance,
+  getTreasuryHistory,
+  listActiveAuctions,
+  placeAuctionBid,
+  saveAuctionMessage,
+  settleAuction,
+} from "./auction-service";
+import { parseAuctionEndTime } from "./auction-domain";
+import {
+  auctionButtonPrefix,
+  buildAuctionListMessage,
+  buildAuctionMessage,
+  buildAuctionResultsMessage,
+  buildEntriesMessage,
+  buildTreasuryMessage,
+  type AuctionBidDisplay,
+} from "./auction-view";
+
+const maximumAuctionId = 2_147_483_647;
+
+export async function registerAuctionCommand(
+  token: string,
+  clientId: string,
+  guildId: string,
+) {
+  const rest = new REST({ version: "10" }).setToken(token);
+  const route = Routes.applicationGuildCommands(clientId, guildId);
+  const commands = (await rest.get(route)) as APIApplicationCommand[];
+  const existing = commands.find(
+    (command) => command.name === "auction" && command.type === 1,
+  );
+  const body = auctionCommand().toJSON();
+
+  if (existing) {
+    await rest.patch(Routes.applicationGuildCommand(clientId, guildId, existing.id), {
+      body,
+    });
+  } else {
+    await rest.post(route, { body });
+  }
+}
+
+async function decorateBids(
+  client: Client,
+  guildId: string,
+  bids: Awaited<ReturnType<typeof getAuctionBids>>,
+): Promise<AuctionBidDisplay[]> {
+  const guild = await client.guilds.fetch(guildId);
+  return bids.map((bid) => {
+    const member = guild.members.cache.get(bid.userId);
+    const user = member?.user ?? client.users.cache.get(bid.userId);
+    return {
+      userId: bid.userId,
+      amount: bid.amount,
+      status: bid.status,
+      username: member?.displayName ?? user?.username ?? "Former member",
+    };
+  });
+}
+
+async function auctionPayload(
+  client: Client,
+  guildId: string,
+  auctionId: number,
+) {
+  const auction = await getAuction(guildId, auctionId);
+  if (!auction) throw new AuctionError("Auction was not found.");
+  const bids = await getAuctionBids(auctionId);
+  const displayBids =
+    auction.status === "active"
+      ? bids
+          .filter((bid) => bid.status === "active")
+          .slice(0, 10)
+      : bids.filter((bid) => bid.status === "won").slice(0, auction.spots);
+  return {
+    auction,
+    payload: buildAuctionMessage(
+      auction,
+      await decorateBids(client, guildId, displayBids),
+    ),
+  };
+}
+
+async function updateAuctionMessage(
+  client: Client,
+  guildId: string,
+  auctionId: number,
+) {
+  const { auction, payload } = await auctionPayload(client, guildId, auctionId);
+  if (!auction.messageId) return;
+
+  const channel = await client.channels.fetch(auction.channelId);
+  if (!channel?.isTextBased() || !("messages" in channel)) return;
+  const message = await channel.messages.fetch(auction.messageId).catch(() => undefined);
+  if (message) await message.edit(payload);
+}
+
+function validateImageUrl(value: string | null): string | null {
+  if (!value) return null;
+  const input = value.trim();
+  if (input.toLowerCase() === "none") return null;
+  try {
+    const parsed = new URL(input);
+    if (parsed.protocol !== "https:") throw new Error();
+    return parsed.toString();
+  } catch {
+    throw new AuctionError("Image must be a valid HTTPS URL.");
+  }
+}
+
+async function sendError(
+  interaction:
+    | ChatInputCommandInteraction
+    | ButtonInteraction
+    | ModalSubmitInteraction,
+  error: unknown,
+  logger: Logger,
+) {
+  if (!(error instanceof AuctionError)) {
+    logger.error(
+      { err: error, userId: interaction.user.id },
+      "Could not process an auction interaction.",
+    );
+  }
+  const content =
+    error instanceof AuctionError
+      ? error.message
+      : "The auction action failed. No partial balance changes were applied.";
+  const reply = { content, ephemeral: true };
+  if (interaction.deferred) {
+    await interaction.editReply({ content }).catch(() => undefined);
+  } else if (interaction.replied) {
+    await interaction.followUp(reply).catch(() => undefined);
+  } else {
+    await interaction.reply(reply).catch(() => undefined);
+  }
+}
+
+function auctionIdFromInteraction(
+  interaction:
+    | ChatInputCommandInteraction
+    | ButtonInteraction
+    | ModalSubmitInteraction,
+  optionName = "auction_id",
+): number {
+  const value = interaction.isChatInputCommand()
+    ? interaction.options.getInteger(optionName, true)
+    : Number(interaction.customId.split(":").at(-1));
+  if (!Number.isInteger(value) || value < 1 || value > maximumAuctionId) {
+    throw new AuctionError("Auction ID is invalid.");
+  }
+  return value;
+}
+
+function canManageAuctions(interaction: ChatInputCommandInteraction) {
+  return interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
+}
+
+async function requireServer(interaction: ChatInputCommandInteraction, guildId: string) {
+  if (interaction.guildId !== guildId) {
+    throw new AuctionError("Auctions are only available in the configured server.");
+  }
+  if (!canManageAuctions(interaction)) {
+    throw new AuctionError("You need the Manage Server permission to manage auctions.");
+  }
+}
+
+async function createAuctionFromCommand(
+  interaction: ChatInputCommandInteraction,
+  client: Client,
+  guildId: string,
+) {
+  const channelId = interaction.channelId;
+  if (!channelId) throw new AuctionError("Create auctions from a server channel.");
+  const burnPercentage =
+    interaction.options.getInteger("burn_percentage") ?? 40;
+  const auction = await createAuction({
+    guildId,
+    creatorId: interaction.user.id,
+    title: interaction.options.getString("title", true).trim(),
+    projectX: interaction.options.getString("project_x", true).trim(),
+    description: interaction.options.getString("description", true).trim(),
+    spots: interaction.options.getInteger("spots", true),
+    spotType: interaction.options.getString("spot_type", true).trim(),
+    endsAt: parseAuctionEndTime(
+      interaction.options.getString("end_time", true),
+    ),
+    minBid: interaction.options.getInteger("minimum_bid", true),
+    minIncrement: interaction.options.getInteger("minimum_increment", true),
+    burnPercentage,
+    imageUrl: validateImageUrl(interaction.options.getString("image")),
+    rules: interaction.options.getString("rules")?.trim() || null,
+    channelId,
+  });
+
+  try {
+    const channel = await client.channels.fetch(channelId);
+    if (!channel?.isSendable()) {
+      throw new AuctionError("I can't post the auction in this channel.");
+    }
+    const payload = buildAuctionMessage(auction, []);
+    const message = await channel.send(payload);
+    await saveAuctionMessage(guildId, auction.id, message.id);
+    await interaction.editReply(
+      `Auction **#${auction.id}** is live: ${message.url}\nBurn: ${auction.burnPercentage}% · Treasury: ${auction.treasuryPercentage}%.`,
+    );
+  } catch (error) {
+    await cancelAuction(guildId, auction.id).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function editAuctionFromCommand(
+  interaction: ChatInputCommandInteraction,
+  client: Client,
+  guildId: string,
+) {
+  const auctionId = auctionIdFromInteraction(interaction);
+  const changes: Parameters<typeof editAuction>[2] = {};
+  const title = interaction.options.getString("title");
+  const projectX = interaction.options.getString("project_x");
+  const description = interaction.options.getString("description");
+  const spots = interaction.options.getInteger("spots");
+  const spotType = interaction.options.getString("spot_type");
+  const endTime = interaction.options.getString("end_time");
+  const minBid = interaction.options.getInteger("minimum_bid");
+  const minIncrement = interaction.options.getInteger("minimum_increment");
+  const burnPercentage = interaction.options.getInteger("burn_percentage");
+  const image = interaction.options.getString("image");
+  const rules = interaction.options.getString("rules");
+
+  if (title !== null) changes.title = title.trim();
+  if (projectX !== null) changes.projectX = projectX.trim();
+  if (description !== null) changes.description = description.trim();
+  if (spots !== null) changes.spots = spots;
+  if (spotType !== null) changes.spotType = spotType.trim();
+  if (endTime !== null) changes.endsAt = parseAuctionEndTime(endTime);
+  if (minBid !== null) changes.minBid = minBid;
+  if (minIncrement !== null) changes.minIncrement = minIncrement;
+  if (burnPercentage !== null) changes.burnPercentage = burnPercentage;
+  if (image !== null) changes.imageUrl = validateImageUrl(image);
+  if (rules !== null) changes.rules = rules.trim().toLowerCase() === "none" ? null : rules.trim();
+
+  const auction = await editAuction(guildId, auctionId, changes);
+  await updateAuctionMessage(client, guildId, auction.id);
+  await interaction.editReply(`Updated auction **#${auction.id}**.`);
+}
+
+async function handleAuctionSubcommand(
+  interaction: ChatInputCommandInteraction,
+  client: Client,
+  guildId: string,
+) {
+  await requireServer(interaction, guildId);
+  await interaction.deferReply({ ephemeral: true });
+  const subcommand = interaction.options.getSubcommand();
+
+  if (subcommand === "create") {
+    await createAuctionFromCommand(interaction, client, guildId);
+    return;
+  }
+  if (subcommand === "edit") {
+    await editAuctionFromCommand(interaction, client, guildId);
+    return;
+  }
+  if (subcommand === "list") {
+    await interaction.editReply({
+      embeds: [buildAuctionListMessage(await listActiveAuctions(guildId))],
+    });
+    return;
+  }
+  if (subcommand === "treasury") {
+    const [balance, history] = await Promise.all([
+      getTreasuryBalance(guildId),
+      getTreasuryHistory(guildId),
+    ]);
+    await interaction.editReply({
+      embeds: [buildTreasuryMessage(balance, history)],
+    });
+    return;
+  }
+
+  const auctionId = auctionIdFromInteraction(interaction);
+  if (subcommand === "end") {
+    const result = await settleAuction(guildId, auctionId, true);
+    if (!result.settled) {
+      await interaction.editReply(`Auction **#${auctionId}** is already ${result.auction.status}.`);
+      return;
+    }
+    await updateAuctionMessage(client, guildId, auctionId);
+    await interaction.editReply(
+      `Auction **#${auctionId}** ended. ${result.winners.length} winner(s) were settled at ${result.auction.burnPercentage}% burn and ${result.auction.treasuryPercentage}% Treasury.`,
+    );
+    return;
+  }
+  if (subcommand === "cancel") {
+    const result = await cancelAuction(guildId, auctionId);
+    await updateAuctionMessage(client, guildId, auctionId);
+    await interaction.editReply(
+      `Auction **#${auctionId}** was cancelled. ${result.refundedBids} held bid(s) were refunded.`,
+    );
+    return;
+  }
+  if (subcommand === "results") {
+    const auction = await getAuction(guildId, auctionId);
+    if (!auction) throw new AuctionError("Auction was not found.");
+    const bids = (await getAuctionBids(auctionId))
+      .filter((bid) =>
+        auction.status === "active" ? bid.status === "active" : bid.status === "won",
+      )
+      .slice(0, auction.status === "active" ? 10 : auction.spots);
+    await interaction.editReply({
+      embeds: [
+        buildAuctionResultsMessage(
+          auction,
+          await decorateBids(client, guildId, bids),
+        ),
+      ],
+    });
+  }
+}
+
+export async function handleAuctionCommand(
+  interaction: ChatInputCommandInteraction,
+  client: Client,
+  guildId: string,
+  logger: Logger,
+) {
+  try {
+    await handleAuctionSubcommand(interaction, client, guildId);
+  } catch (error) {
+    await sendError(interaction, error, logger);
+  }
+}
+
+function buildBidModal(auctionId: number) {
+  const amount = new TextInputBuilder()
+    .setCustomId("amount")
+    .setLabel("Your bid in whole Alpha$")
+    .setPlaceholder("Enter a whole number, for example 200")
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(1)
+    .setMaxLength(10)
+    .setRequired(true);
+  return new ModalBuilder()
+    .setCustomId(`${auctionButtonPrefix}:submit:${auctionId}`)
+    .setTitle("Place an Alpha$ bid")
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(amount));
+}
+
+async function updateIfExpired(
+  client: Client,
+  guildId: string,
+  auctionId: number,
+) {
+  const auction = await getAuction(guildId, auctionId);
+  if (
+    auction?.status === "active" &&
+    auction.endsAt.getTime() <= Date.now()
+  ) {
+    await settleAuction(guildId, auctionId);
+    await updateAuctionMessage(client, guildId, auctionId);
+    return true;
+  }
+  return false;
+}
+
+export async function handleAuctionButton(
+  interaction: ButtonInteraction,
+  client: Client,
+  guildId: string,
+  logger: Logger,
+) {
+  const match = new RegExp(
+    `^${auctionButtonPrefix}:(bid|cancel|mine|entries):(\\d+)$`,
+  ).exec(interaction.customId);
+  if (!match) return;
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "Auctions are only available in the configured server.",
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const action = match[1];
+  const auctionId = Number(match[2]);
+  try {
+    if (action === "bid") {
+      await interaction.showModal(buildBidModal(auctionId));
+      return;
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+    if (await updateIfExpired(client, guildId, auctionId)) {
+      await interaction.editReply("This auction has ended and has been settled.");
+      return;
+    }
+    const auction = await getAuction(guildId, auctionId);
+    if (!auction) throw new AuctionError("Auction was not found.");
+    if (action === "cancel") {
+      const bid = await cancelAuctionBid(guildId, auctionId, interaction.user.id);
+      await updateAuctionMessage(client, guildId, auctionId);
+      await interaction.editReply(
+        `Your ${bid.amount.toLocaleString()} Alpha$ bid was cancelled and returned to your balance.`,
+      );
+      return;
+    }
+    if (action === "mine") {
+      const bids = await getAuctionBids(auctionId);
+      const bid = bids.find((entry) => entry.userId === interaction.user.id);
+      if (!bid) {
+        await interaction.editReply("You have not placed a bid in this auction.");
+      } else {
+        const disposition =
+          bid.status === "active"
+            ? "reserved while the auction is active"
+            : bid.status === "won"
+              ? "won; settled according to the auction's burn/Treasury split"
+              : bid.status === "lost"
+                ? "refunded after the auction ended"
+                : "cancelled and refunded";
+        await interaction.editReply(
+          `Your latest bid was **${bid.amount.toLocaleString()} Alpha$** (${disposition}).`,
+        );
+      }
+      return;
+    }
+    if (action === "entries") {
+      const bids = await getAuctionBids(auctionId);
+      await interaction.editReply({
+        embeds: [
+          buildEntriesMessage(
+            auction,
+            await decorateBids(client, guildId, bids),
+          ),
+        ],
+      });
+    }
+  } catch (error) {
+    await sendError(interaction, error, logger);
+  }
+}
+
+export async function handleAuctionModal(
+  interaction: ModalSubmitInteraction,
+  client: Client,
+  guildId: string,
+  logger: Logger,
+) {
+  const match = new RegExp(
+    `^${auctionButtonPrefix}:submit:(\\d+)$`,
+  ).exec(interaction.customId);
+  if (!match) return;
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "Auctions are only available in the configured server.",
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const auctionId = Number(match[1]);
+  const amountText = interaction.fields.getTextInputValue("amount").trim();
+  const amount = Number(amountText);
+  try {
+    await interaction.deferReply({ ephemeral: true });
+    if (
+      !/^\d+$/.test(amountText) ||
+      !Number.isSafeInteger(amount) ||
+      amount > 2_147_483_647
+    ) {
+      throw new AuctionError("Enter a positive whole-number Alpha$ bid.");
+    }
+    if (await updateIfExpired(client, guildId, auctionId)) {
+      await interaction.editReply("This auction has ended and has been settled.");
+      return;
+    }
+    if (interaction.user.bot) {
+      throw new AuctionError("Bot accounts cannot bid in Alpha$ auctions.");
+    }
+    const bid = await placeAuctionBid(
+      guildId,
+      auctionId,
+      interaction.user.id,
+      amount,
+    );
+    await updateAuctionMessage(client, guildId, auctionId);
+    await interaction.editReply({
+      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid is reserved for auction #${auctionId}. Use **Cancel Bid** to withdraw it before the auction ends.`,
+    });
+  } catch (error) {
+    await sendError(interaction, error, logger);
+  }
+}
+
+export function startAuctionMaintenance(
+  client: Client,
+  guildId: string,
+  logger: Logger,
+) {
+  let isRunning = false;
+  const checkExpiredAuctions = async () => {
+    if (isRunning) return;
+    isRunning = true;
+    try {
+      const dueAuctions = await getOpenAuctionsDue(guildId);
+      for (const due of dueAuctions) {
+        try {
+          const result = await settleAuction(guildId, due.auctionId);
+          if (result.settled) {
+            await updateAuctionMessage(client, guildId, due.auctionId);
+            logger.info(
+              {
+                guildId,
+                auctionId: due.auctionId,
+                winnerCount: result.winners.length,
+              },
+              "Automatically settled an expired Alpha$ auction.",
+            );
+          }
+        } catch (error) {
+          logger.error(
+            { err: error, guildId, auctionId: due.auctionId },
+            "Could not automatically settle an expired Alpha$ auction.",
+          );
+        }
+      }
+    } catch (error) {
+      logger.error({ err: error, guildId }, "Auction expiry check failed.");
+    } finally {
+      isRunning = false;
+    }
+  };
+
+  void checkExpiredAuctions();
+  const timer = setInterval(() => void checkExpiredAuctions(), 15_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
