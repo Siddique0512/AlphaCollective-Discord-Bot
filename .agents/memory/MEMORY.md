@@ -1,0 +1,1 @@
+- [Alpha$ scope](alpha-dollar-scope.md) — Alpha$ is a zero-start community points currency; earning, auctions, raids, and giveaways are later additions.
