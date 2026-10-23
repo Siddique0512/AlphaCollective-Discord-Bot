@@ -1,4 +1,5 @@
 import { EmbedBuilder, SlashCommandBuilder } from "discord.js";
+import { embedBorderColor } from "./embed-theme";
 
 export function embedTitleCommand() {
   return new SlashCommandBuilder()
@@ -24,7 +25,7 @@ export function buildEmbedTitleMessage(
   title: string | null,
   text: string | null,
 ) {
-  const embed = new EmbedBuilder().setColor(0xf4c542);
+  const embed = new EmbedBuilder().setColor(embedBorderColor);
   const normalizedTitle = title?.trim();
   const normalizedText = text?.trim();
 

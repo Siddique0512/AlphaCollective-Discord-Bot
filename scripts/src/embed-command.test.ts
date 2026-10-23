@@ -17,6 +17,7 @@ test("embedtitle declares both title and text optional", () => {
 test("embedtitle can send a title without text", () => {
   const embed = buildEmbedTitleMessage("Community update", null).toJSON();
 
+  assert.equal(embed.color, 0x111111);
   assert.equal(embed.title, "Community update");
   assert.equal(embed.description, undefined);
 });

@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   EmbedBuilder,
 } from "discord.js";
+import { embedBorderColor } from "./embed-theme";
 
 export type LeaderboardEntry = {
   userId: string;
@@ -50,7 +51,7 @@ export function buildLeaderboardMessage(
   const page = Math.min(Math.max(requestedPage, 0), pageCount - 1);
   const embed = new EmbedBuilder()
     .setTitle("🏆 Alpha$ Leaderboard")
-    .setColor(0xf4c542)
+    .setColor(embedBorderColor)
     .setFooter({
       text: `Page ${page + 1}/${pageCount} · Top 100 holders`,
     });
@@ -66,7 +67,7 @@ export function buildLeaderboardMessage(
   const pageEntries = entries.slice(firstRank, firstRank + pageSize);
   const description = pageEntries
     .map((entry, index) => {
-      return `**${firstRank + index + 1}.** ${escapeMarkdown(entry.username)} — **${entry.balance.toLocaleString()} Alpha$**`;
+      return `\`${firstRank + index + 1}.\` **${escapeMarkdown(entry.username)}** — 🪙 **${entry.balance.toLocaleString()} Alpha$**`;
     })
     .join("\n");
 

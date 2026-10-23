@@ -1,1 +1,2 @@
 - [Alpha$ scope](alpha-dollar-scope.md) — Alpha$ is a zero-start community points currency; earning, auctions, raids, and giveaways are later additions.
+- [AlphaCollective embed palette](alpha-embed-palette.md) — Use #111111 embed borders globally; reserve gold #D4AF37 accents and white/grey text roles for the leaderboard.
