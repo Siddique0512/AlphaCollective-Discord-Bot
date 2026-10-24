@@ -28,3 +28,17 @@ mtime_ms = 1792839965780
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/ed514f65-52c5-49c5-8e22-f33961f1035f/8731bf63-a043-4dab-8c28-01d30ab520a4"
 storage_version_token = "1792840061069596"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "34rhYfIKDWLS0E_Rps8F6"
+uri = "file://docs/hosting-handoff-verification.md"
+type = "text"
+title = "Protected hosting handoff guide"
+description = "Publishing navigation, verified command/table inventory, full-backup procedure, standby cutover plan, and checks still requiring approval."
+logical_id = "6391909c-7940-4917-b20d-777e9a1831a8"
+content_hash = "sha256:4d5c5bde95c142d22bcda78f0968d027adad830ab49fb2491116929fbf8123be"
+size = 11897
+mtime_ms = 1792841146215
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/6391909c-7940-4917-b20d-777e9a1831a8/2eb5da42-ccf6-4204-b746-efe6071c344a"
+storage_version_token = "1792841189402411"
+content_type = "text/markdown"

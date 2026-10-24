@@ -8,3 +8,10 @@ Treat the current development economy as real community data, not disposable tes
 **Why:** The bot was already serving Discord from development before always-on hosting was prepared. Separate development and production databases cannot share the same-database gateway lock.
 
 **How to apply:** Follow the cutover runbook in `docs/always-on-hosting.md`; stop and disable the development gateway before copying data. Do not publish until the user confirms. Later development needs its own Discord application and test guild.
+
+Compare the frozen full-data copy before enabling the production gateway, not
+after it starts processing overdue auctions or raids. Use an approved standby
+handoff and require a demonstrated backup restore before cutover.
+
+**Why:** Startup background tasks can legitimately change the copied economy,
+making a later comparison with the frozen source misleading.

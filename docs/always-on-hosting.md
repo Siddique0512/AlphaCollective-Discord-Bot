@@ -13,6 +13,10 @@ The API artifact's production build also builds the existing bot, and its
 production run command supervises exactly one gateway process and the health API.
 The API only starts after the bot reports initialization complete. Failure of
 either process stops the pair. No startup or build command migrates or resets data.
+Exception: the optional, explicitly configured production standby mode starts only
+the API for first-copy verification; it never starts the gateway or bot timers.
+See [the detailed handoff procedure](hosting-handoff-verification.md). Do not
+enable hosting, change environment settings, or copy data without approval.
 
 ## Data and secrets
 
@@ -49,11 +53,17 @@ Keep Discord's Server Members privileged intent enabled.
    `ALPHA_BOT_ENABLED=false` setting in Environment Variables. Leave it disabled
    while production uses this Discord application. Restarting the workflow then
    logs that it is disabled and exits without connecting to Discord.
-3. Take a current database backup/checkpoint. Record row counts for all eleven
+3. Take a full database backup and rehearse its restore on an approved disposable
+   target. A code checkpoint alone is not a portable database backup.
+   Record row counts for all eleven
    Alpha$ tables plus total balances, active auction bid holds, and Treasury.
    Compare the production copy to that frozen snapshot before reopening activity.
-4. Enable the first-publish development-data copy described above, inspect the
-   schema plan, verify production secrets, and publish only after user confirmation.
+4. Only after approval, use production-only `ALPHA_PRODUCTION_GATEWAY_ENABLED=false`
+   for the first publish. Enable the first-publish full development-data copy,
+   inspect the schema plan, and verify secrets. Keep development stopped and the
+   production gateway disabled until a complete frozen-data comparison passes.
+   Then, with explicit approval, set the production gateway flag to `true` and
+   restart/republish without copying development data again.
 5. Confirm publishing succeeds, `/api/healthz` responds, logs show
    `AlphaCollective bot is ready.`, and there is one gateway startup. Check Discord
    commands and compare balances, auctions, raids, and Treasury with the snapshot.

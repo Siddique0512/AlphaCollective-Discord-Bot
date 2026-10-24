@@ -3,3 +3,4 @@
 - [Alpha$ auction settlement](alpha-auction-settlement.md) — Winning bids use the configured burn rate (default 40%); burn rounds down to whole Alpha$ and the remainder goes to Treasury.
 - [Alpha$ raid policy](alpha-raid-policy.md) — Mint only staff-approved rewards within each raid’s pool cap; direct X links require manual verification unless X API is connected.
 - [Hosting handoff](alpha-hosting-handoff.md) — Development holds real economy data; first publishing needs a frozen full-data copy and exclusive Discord gateway ownership.
+- [Discord command comparisons](discord-command-comparisons.md) — Serialize nested builders before comparing live definitions; normalize omitted API defaults to avoid false drift.

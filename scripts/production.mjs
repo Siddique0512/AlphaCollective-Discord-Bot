@@ -3,11 +3,18 @@ import { fileURLToPath } from "node:url";
 
 // One supervised gateway and one health API, not two independent bot workflows.
 // If either exits, fail the service so hosting can restart the complete pair.
+export function productionGatewayEnabled(value) {
+  if (value === undefined || value === "true") return true;
+  if (value === "false") return false;
+  throw new Error("ALPHA_PRODUCTION_GATEWAY_ENABLED must be true or false.");
+}
+
 export function startProduction({
   botFile = fileURLToPath(new URL("./dist/alpha-bot.mjs", import.meta.url)),
   apiFile = fileURLToPath(new URL("../artifacts/api-server/dist/index.mjs", import.meta.url)),
   startupMs = 120_000,
   shutdownMs = 15_000,
+  gatewayEnabled = productionGatewayEnabled(process.env.ALPHA_PRODUCTION_GATEWAY_ENABLED),
 } = {}) {
   const children = new Set();
   let stopping = false;
@@ -46,13 +53,20 @@ export function startProduction({
     return child;
   };
   const startupTimer = setTimeout(() => stop(1), startupMs);
-  const bot = launch(botFile, true);
-  bot.on("message", (message) => {
-    if (stopping || apiStarted || message?.type !== "alpha-bot-ready") return;
+  if (gatewayEnabled) {
+    const bot = launch(botFile, true);
+    bot.on("message", (message) => {
+      if (stopping || apiStarted || message?.type !== "alpha-bot-ready") return;
+      apiStarted = true;
+      clearTimeout(startupTimer);
+      launch(apiFile);
+    });
+  } else {
+    console.info("Production gateway is disabled for data-handoff verification. API health does not mean the bot is online.");
     apiStarted = true;
     clearTimeout(startupTimer);
     launch(apiFile);
-  });
+  }
   process.once("SIGTERM", () => stop(0));
   process.once("SIGINT", () => stop(0));
 }

@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { checkProduction } from "./production.mjs";
+import { checkProduction, productionGatewayEnabled } from "./production.mjs";
 
 const supervisor = new URL("./production.mjs", import.meta.url).href;
 
@@ -14,14 +14,15 @@ async function runFixture(t, bot, api, options = {}) {
   const botFile = join(dir, "bot.mjs");
   const apiFile = join(dir, "api.mjs");
   const marker = join(dir, "api-started");
-  await writeFile(botFile, bot);
+  const botMarker = join(dir, "bot-started");
+  await writeFile(botFile, bot.replaceAll("BOT_MARKER", JSON.stringify(botMarker)));
   await writeFile(apiFile, api.replaceAll("MARKER", JSON.stringify(marker)));
   const runner = join(dir, "runner.mjs");
   await writeFile(runner, `import { startProduction } from ${JSON.stringify(supervisor)};
-startProduction(${JSON.stringify({ botFile, apiFile, startupMs: 5000, shutdownMs: 200, ...options })});`);
+startProduction(${JSON.stringify({ botFile, apiFile, startupMs: 5000, shutdownMs: 200, gatewayEnabled: true, ...options })});`);
   const child = spawn(process.execPath, [runner], { stdio: "ignore" });
   t.after(async () => { child.kill("SIGKILL"); await rm(dir, { recursive: true, force: true }); });
-  return { child, marker, exit: once(child, "exit") };
+  return { child, marker, botMarker, exit: once(child, "exit") };
 }
 
 test("does not open API before bot ready and fails if bot exits", { timeout: 10_000 }, async (t) => {
@@ -63,4 +64,23 @@ test("supervisor forces termination when a stalled child ignores SIGTERM", { tim
     { startupMs: 150, shutdownMs: 100 });
   const [code] = await f.exit;
   assert.equal(code, 1);
+});
+
+test("handoff standby starts only the API, never the gateway or its timers", { timeout: 10_000 }, async (t) => {
+  const f = await runFixture(t,
+    "import {writeFileSync} from 'node:fs'; writeFileSync(BOT_MARKER,'unexpected gateway'); process.exit(9);",
+    "import {writeFileSync} from 'node:fs'; writeFileSync(MARKER,'standby api'); process.exit(0);",
+    { gatewayEnabled: false });
+  const [code] = await f.exit;
+  assert.equal(code, 1); // Even in standby an unexpectedly stopped API is a failure.
+  assert.equal(await readFile(f.marker, "utf8"), "standby api");
+  await assert.rejects(readFile(f.botMarker), { code: "ENOENT" });
+});
+
+test("gateway mode preserves normal startup and rejects mistyped configuration", () => {
+  assert.equal(productionGatewayEnabled(undefined), true);
+  assert.equal(productionGatewayEnabled("true"), true);
+  assert.equal(productionGatewayEnabled("false"), false);
+  assert.throws(() => productionGatewayEnabled("fasle"), /must be true or false/);
+  assert.throws(() => productionGatewayEnabled(""), /must be true or false/);
 });
