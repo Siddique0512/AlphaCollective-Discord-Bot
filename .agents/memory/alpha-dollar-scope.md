@@ -3,8 +3,8 @@ name: Alpha$ currency scope
 description: Product scope for the AlphaCollective virtual community points system.
 ---
 
-Alpha$ is a virtual community points currency for the AlphaCollective Discord server. Member balances start at zero. Earning points, auctions, raids, and giveaways are planned for later, but are outside the basic balance system until requested.
+Alpha$ is a virtual community points currency for the AlphaCollective Discord server. Member balances start at zero. Whitelist auctions are now part of the requested system. Earning points, raids, and giveaways remain future features.
 
-**Why:** The user explicitly asked to establish balances first and add the other community features later.
+**Why:** The user initially staged these features for later, then explicitly requested whitelist auctions.
 
-**How to apply:** Keep future balance work within this staged scope; do not invent earning rules or implement auctions, raids, or giveaways without a new request.
+**How to apply:** Preserve zero-start balances and do not invent earning rules or add raids/giveaways without a new request.

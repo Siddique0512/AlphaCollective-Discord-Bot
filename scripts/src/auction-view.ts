@@ -50,6 +50,7 @@ function auctionButtons(auction: AlphaAuction) {
 export function buildAuctionMessage(
   auction: AlphaAuction,
   bids: AuctionBidDisplay[],
+  totalEntries?: number,
 ) {
   const activeBids = bids.filter((bid) => bid.status === "active");
   const winningBids = bids.filter((bid) => bid.status === "won");
@@ -72,11 +73,12 @@ export function buildAuctionMessage(
           .join("\n")
       : "No bids yet.";
   const entryCount =
-    auction.status === "active"
+    totalEntries ??
+    (auction.status === "active"
       ? activeBids.length
       : auction.status === "completed"
         ? bids.filter((bid) => bid.status === "won" || bid.status === "lost").length
-        : 0;
+        : bids.filter((bid) => bid.status === "cancelled").length);
   const filled = Math.min(10, Math.floor((entryCount / auction.spots) * 10));
   const participation =
     "🟨".repeat(filled) + "⬛".repeat(Math.max(0, 10 - filled));
@@ -86,8 +88,9 @@ export function buildAuctionMessage(
       : auction.status === "completed"
         ? "Completed"
         : "Cancelled";
-  const displayTitle = Array.from(`🎟️ ${auction.title}`).slice(0, 256).join("");
+  const displayTitle = Array.from(auction.title).slice(0, 256).join("");
   const embed = new EmbedBuilder()
+    .setAuthor({ name: "🎟️ WHITELIST AUCTION" })
     .setTitle(displayTitle)
     .setColor(embedBorderColor)
     .setDescription(auction.description)
@@ -98,11 +101,8 @@ export function buildAuctionMessage(
         value: `<t:${Math.floor(auction.endsAt.getTime() / 1000)}:R> (<t:${Math.floor(auction.endsAt.getTime() / 1000)}:F>)`,
         inline: true,
       },
-      {
-        name: "Spots",
-        value: `${auction.spots} × ${auction.spotType}`,
-        inline: true,
-      },
+      { name: "Winners", value: `${auction.spots}`, inline: true },
+      { name: "Spot Type", value: auction.spotType, inline: true },
       {
         name: "Minimum Bid",
         value: `${auction.minBid.toLocaleString()} Alpha$`,
@@ -115,7 +115,7 @@ export function buildAuctionMessage(
       },
       {
         name: "Winning Bid Split",
-        value: `**${auction.burnPercentage}% burned** · **${auction.treasuryPercentage}% to Treasury**`,
+        value: `**${auction.burnPercentage}% burned** · **${auction.treasuryPercentage}% to Treasury**\nBurn rounds down to a whole Alpha$; any remainder goes to Treasury.`,
         inline: true,
       },
       {
@@ -153,30 +153,63 @@ export function buildAuctionMessage(
 export function buildEntriesMessage(
   auction: AlphaAuction,
   bids: AuctionBidDisplay[],
+  requestedPage = 0,
+  ownerId?: string,
 ) {
+  const pageSize = 25;
   const sorted = [...bids]
-    .filter((bid) =>
-      auction.status === "active"
-        ? bid.status === "active"
-        : bid.status === "won" || bid.status === "lost",
-    )
+    .filter((bid) => {
+      if (auction.status === "active") return bid.status === "active";
+      if (auction.status === "completed") {
+        return bid.status === "won" || bid.status === "lost";
+      }
+      return bid.status === "cancelled";
+    })
     .sort((a, b) => b.amount - a.amount || a.userId.localeCompare(b.userId));
-  const lines = sorted
-    .slice(0, 25)
+  const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const page = Math.min(Math.max(requestedPage, 0), pageCount - 1);
+  const start = page * pageSize;
+  const pageLines = sorted
+    .slice(start, start + pageSize)
     .map(
       (bid, index) =>
-        `\`${index + 1}.\` **${escapeMarkdown(bid.username ?? "Member")}** — 🪙 ${bid.amount.toLocaleString()} Alpha$${bid.status === "won" ? ` · ✅ ${escapeMarkdown(auction.spotType)} awarded` : bid.status === "lost" ? " · refunded" : ""}`,
+        `\`${start + index + 1}.\` **${escapeMarkdown(bid.username ?? "Member")}** — 🪙 ${bid.amount.toLocaleString()} Alpha$${bid.status === "won" ? ` · ✅ ${escapeMarkdown(auction.spotType)} awarded` : bid.status === "lost" ? " · refunded" : bid.status === "cancelled" ? " · refunded/cancelled" : ""}`,
     );
-  const omitted = sorted.length - lines.length;
-  return new EmbedBuilder()
+  const embed = new EmbedBuilder()
     .setTitle(`Entries · Auction #${auction.id}`)
     .setColor(embedBorderColor)
     .setDescription(
-      lines.length > 0
-        ? `${lines.join("\n")}${omitted > 0 ? `\n…and ${omitted} more entries.` : ""}`
+      pageLines.length > 0
+        ? pageLines.join("\n")
         : "There are no active bids yet.",
     )
-    .setFooter({ text: `${sorted.length} total entries` });
+    .setFooter({
+      text: `Page ${page + 1}/${pageCount} · ${sorted.length} total entries`,
+    });
+  const components =
+    ownerId && pageCount > 1
+      ? [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(
+                `${auctionButtonPrefix}:entries-page:${auction.id}:${ownerId}:${page - 1}`,
+              )
+              .setLabel("Prev")
+              .setEmoji("◀")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(page === 0),
+            new ButtonBuilder()
+              .setCustomId(
+                `${auctionButtonPrefix}:entries-page:${auction.id}:${ownerId}:${page + 1}`,
+              )
+              .setLabel("Next")
+              .setEmoji("▶")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(page >= pageCount - 1),
+          ),
+        ]
+      : [];
+  return { embeds: [embed], components };
 }
 
 export function buildAuctionListMessage(auctions: AlphaAuction[]) {
@@ -189,9 +222,10 @@ export function buildAuctionListMessage(auctions: AlphaAuction[]) {
   } else {
     embed.setDescription(
       auctions
+        .slice(0, 15)
         .map(
           (auction) =>
-            `**#${auction.id} · ${escapeMarkdown(auction.title)}** — ${auction.spots} ${escapeMarkdown(auction.spotType)} spot(s), ends <t:${Math.floor(auction.endsAt.getTime() / 1000)}:R>`,
+            `**#${auction.id} · ${escapeMarkdown(auction.title.slice(0, 100))}** — ${auction.spots} ${escapeMarkdown(auction.spotType)} spot(s), ends <t:${Math.floor(auction.endsAt.getTime() / 1000)}:R>`,
         )
         .join("\n"),
     );
@@ -202,8 +236,9 @@ export function buildAuctionListMessage(auctions: AlphaAuction[]) {
 export function buildAuctionResultsMessage(
   auction: AlphaAuction,
   bids: AuctionBidDisplay[],
+  totalEntries?: number,
 ) {
-  return buildAuctionMessage(auction, bids).embeds[0]!;
+  return buildAuctionMessage(auction, bids, totalEntries).embeds[0]!;
 }
 
 export function buildTreasuryMessage(
@@ -222,12 +257,12 @@ export function buildTreasuryMessage(
 
   if (transactions.length > 0) {
     embed.addFields({
-      name: "Recent winning-bid credits",
+      name: "Recent Treasury transactions",
       value: transactions
-        .slice(0, 10)
+        .slice(0, 4)
         .map(
           (transaction) =>
-            `Auction #${transaction.auctionId} · ${escapeMarkdown(transaction.auctionTitle)} — ${transaction.treasuryAmount.toLocaleString()} Alpha$ from a ${transaction.winningBid.toLocaleString()} bid (${transaction.burned.toLocaleString()} burned)`,
+            `#${transaction.auctionId} · ${escapeMarkdown(transaction.auctionTitle.slice(0, 24))} — +${transaction.treasuryAmount.toLocaleString()} Alpha$ (bid ${transaction.winningBid.toLocaleString()}, burn ${transaction.burned.toLocaleString()}) · <t:${Math.floor(transaction.createdAt.getTime() / 1000)}:R>`,
         )
         .join("\n"),
     });

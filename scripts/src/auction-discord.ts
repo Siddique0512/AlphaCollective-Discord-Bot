@@ -91,17 +91,24 @@ async function auctionPayload(
   const auction = await getAuction(guildId, auctionId);
   if (!auction) throw new AuctionError("Auction was not found.");
   const bids = await getAuctionBids(auctionId);
-  const displayBids =
+  const relevantBids =
     auction.status === "active"
       ? bids
           .filter((bid) => bid.status === "active")
           .slice(0, 10)
       : bids.filter((bid) => bid.status === "won").slice(0, auction.spots);
+  const totalEntries =
+    auction.status === "active"
+      ? bids.filter((bid) => bid.status === "active").length
+      : auction.status === "completed"
+        ? bids.filter((bid) => bid.status === "won" || bid.status === "lost").length
+        : bids.filter((bid) => bid.status === "cancelled").length;
   return {
     auction,
     payload: buildAuctionMessage(
       auction,
-      await decorateBids(client, guildId, displayBids),
+      await decorateBids(client, guildId, relevantBids),
+      totalEntries,
     ),
   };
 }
@@ -329,16 +336,23 @@ async function handleAuctionSubcommand(
   if (subcommand === "results") {
     const auction = await getAuction(guildId, auctionId);
     if (!auction) throw new AuctionError("Auction was not found.");
-    const bids = (await getAuctionBids(auctionId))
-      .filter((bid) =>
-        auction.status === "active" ? bid.status === "active" : bid.status === "won",
-      )
-      .slice(0, auction.status === "active" ? 10 : auction.spots);
+    const allBids = await getAuctionBids(auctionId);
+    const bids =
+      auction.status === "active"
+        ? allBids.filter((bid) => bid.status === "active").slice(0, 10)
+        : allBids.filter((bid) => bid.status === "won").slice(0, auction.spots);
+    const totalEntries =
+      auction.status === "active"
+        ? allBids.filter((bid) => bid.status === "active").length
+        : auction.status === "completed"
+          ? allBids.filter((bid) => bid.status === "won" || bid.status === "lost").length
+          : allBids.filter((bid) => bid.status === "cancelled").length;
     await interaction.editReply({
       embeds: [
         buildAuctionResultsMessage(
           auction,
           await decorateBids(client, guildId, bids),
+          totalEntries,
         ),
       ],
     });
@@ -396,6 +410,46 @@ export async function handleAuctionButton(
   guildId: string,
   logger: Logger,
 ) {
+  const pageMatch = new RegExp(
+    `^${auctionButtonPrefix}:entries-page:(\\d+):(\\d+):(\\d+)$`,
+  ).exec(interaction.customId);
+  if (pageMatch) {
+    const auctionId = Number(pageMatch[1]);
+    const ownerId = pageMatch[2];
+    const page = Number(pageMatch[3]);
+    if (interaction.guildId !== guildId) {
+      await interaction.reply({
+        content: "Auctions are only available in the configured server.",
+        ephemeral: true,
+      });
+      return;
+    }
+    if (ownerId !== interaction.user.id) {
+      await interaction.reply({
+        content: "Only the person who opened these entries can change pages.",
+        ephemeral: true,
+      });
+      return;
+    }
+    try {
+      await interaction.deferUpdate();
+      const auction = await getAuction(guildId, auctionId);
+      if (!auction) throw new AuctionError("Auction was not found.");
+      const bids = await getAuctionBids(auctionId);
+      await interaction.editReply(
+        buildEntriesMessage(
+          auction,
+          await decorateBids(client, guildId, bids),
+          page,
+          ownerId,
+        ),
+      );
+    } catch (error) {
+      await sendError(interaction, error, logger);
+    }
+    return;
+  }
+
   const match = new RegExp(
     `^${auctionButtonPrefix}:(bid|cancel|mine|entries):(\\d+)$`,
   ).exec(interaction.customId);
@@ -454,12 +508,12 @@ export async function handleAuctionButton(
     if (action === "entries") {
       const bids = await getAuctionBids(auctionId);
       await interaction.editReply({
-        embeds: [
-          buildEntriesMessage(
-            auction,
-            await decorateBids(client, guildId, bids),
-          ),
-        ],
+        ...buildEntriesMessage(
+          auction,
+          await decorateBids(client, guildId, bids),
+          0,
+          interaction.user.id,
+        ),
       });
     }
   } catch (error) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
   alphaAuctionBidsTable,
   alphaAuctionsTable,
@@ -15,11 +15,14 @@ import {
   cancelAuction,
   cancelAuctionBid,
   createAuction,
+  editAuction,
+  getOpenAuctionsDue,
   getTreasuryBalance,
   getTreasuryHistory,
   placeAuctionBid,
   settleAuction,
 } from "./auction-service";
+import { buildAuctionResultsMessage } from "./auction-view";
 
 test("auction workflow reserves bids, refunds losers, and settles winners once", async () => {
   const guildId = `auction-test-${randomUUID()}`;
@@ -56,6 +59,16 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     auctionId = auction.id;
     assert.equal(auction.burnPercentage, 40);
     assert.equal(auction.treasuryPercentage, 60);
+    const editedAuction = await editAuction(guildId, auction.id, {
+      title: "Edited test auction",
+    });
+    assert.equal(editedAuction.title, "Edited test auction");
+    const customSplit = await editAuction(guildId, auction.id, {
+      burnPercentage: 35,
+    });
+    assert.equal(customSplit.burnPercentage, 35);
+    assert.equal(customSplit.treasuryPercentage, 65);
+    await editAuction(guildId, auction.id, { burnPercentage: 40 });
 
     await placeAuctionBid(guildId, auction.id, winnerId, 150);
     await assert.rejects(
@@ -85,10 +98,32 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     assert.equal(beforeSettlement.find((row) => row.userId === loserId)?.balance, 345);
     assert.equal(beforeSettlement.find((row) => row.userId === cancellerId)?.balance, 500);
 
-    const settlement = await settleAuction(guildId, auction.id, true);
+    await db
+      .update(alphaAuctionsTable)
+      .set({ endsAt: new Date(Date.now() - 1_000) })
+      .where(eq(alphaAuctionsTable.id, auction.id));
+    const dueAuctions = await getOpenAuctionsDue(guildId);
+    assert.ok(dueAuctions.some((due) => due.auctionId === auction.id));
+    const settlement = await settleAuction(guildId, auction.id);
     assert.equal(settlement.settled, true);
     assert.equal(settlement.winners.length, 1);
     assert.equal(settlement.winners[0]?.userId, winnerId);
+    const resultsEmbed = buildAuctionResultsMessage(
+      settlement.auction,
+      settlement.winners.map((winner) => ({
+        userId: winner.userId,
+        amount: winner.amount,
+        status: winner.status,
+        username: "Winner",
+      })),
+      2,
+    );
+    const winnersField = resultsEmbed.data.fields?.find(
+      (field) => field.name === "Final Winners",
+    );
+    assert.match(winnersField?.value ?? "", /64 burned/);
+    assert.match(winnersField?.value ?? "", /96 Treasury/);
+    assert.match(winnersField?.value ?? "", /WL awarded/);
 
     const afterSettlement = await db
       .select({ userId: alphaBalancesTable.userId, balance: alphaBalancesTable.balance })
@@ -132,7 +167,12 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     const finalWinnerBalance = await db
       .select({ balance: alphaBalancesTable.balance })
       .from(alphaBalancesTable)
-      .where(eq(alphaBalancesTable.userId, winnerId))
+      .where(
+        and(
+          eq(alphaBalancesTable.guildId, guildId),
+          eq(alphaBalancesTable.userId, winnerId),
+        ),
+      )
       .limit(1);
     assert.equal(finalWinnerBalance[0]?.balance, 340);
     const cancelledBidRows = await db

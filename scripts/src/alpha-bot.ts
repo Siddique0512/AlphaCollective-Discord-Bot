@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
+import { and, eq, inArray, sum } from "drizzle-orm";
 import {
   Client,
   Events,
@@ -10,7 +10,13 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
 } from "discord.js";
-import { alphaBalancesTable, db, pool } from "@workspace/db";
+import {
+  alphaAuctionBidsTable,
+  alphaAuctionsTable,
+  alphaBalancesTable,
+  db,
+  pool,
+} from "@workspace/db";
 import pino from "pino";
 import {
   buildLeaderboardMessage,
@@ -195,8 +201,7 @@ async function ensureBalance(userId: string) {
   await db
     .insert(alphaBalancesTable)
     .values({ guildId, userId, balance: 0 })
-    .onConflictDoNothing();
-}
+    .onConflictDoNothing()}
 
 async function seedGuildBalances() {
   const guild = await client.guilds.fetch(guildId);
@@ -244,8 +249,25 @@ async function handleBalanceCommand(
     throw new Error("Balance row was not available after initialization.");
   }
 
+  const [reservedRecord] = await db
+    .select({ amount: sum(alphaAuctionBidsTable.amount) })
+    .from(alphaAuctionBidsTable)
+    .innerJoin(
+      alphaAuctionsTable,
+      eq(alphaAuctionBidsTable.auctionId, alphaAuctionsTable.id),
+    )
+    .where(
+      and(
+        eq(alphaAuctionsTable.guildId, guildId),
+        eq(alphaAuctionsTable.status, "active"),
+        eq(alphaAuctionBidsTable.userId, interaction.user.id),
+        eq(alphaAuctionBidsTable.status, "active"),
+      ),
+    );
+  const reservedBalance = Number(reservedRecord?.amount ?? 0);
+
   await interaction.reply({
-    content: `Your available balance is **${record.balance.toLocaleString()} Alpha$**. Alpha$ held by active auction bids is reserved separately.`,
+    content: `Your total balance is **${(record.balance + reservedBalance).toLocaleString()} Alpha$** (${record.balance.toLocaleString()} available, ${reservedBalance.toLocaleString()} reserved by active auction bids).`,
   });
 }
 
@@ -275,38 +297,66 @@ async function leaderboardMessage(ownerId: string, requestedPage: number) {
     .filter((member) => !member.user.bot)
     .map((member) => member.id);
 
-  const entries =
+  const rankedEntries =
     eligibleMemberIds.length === 0
       ? []
-      : await db
-          .select({
-            userId: alphaBalancesTable.userId,
-            balance: alphaBalancesTable.balance,
-          })
-          .from(alphaBalancesTable)
-          .where(
-            and(
-              eq(alphaBalancesTable.guildId, guildId),
-              gt(alphaBalancesTable.balance, 0),
-              inArray(alphaBalancesTable.userId, eligibleMemberIds),
-            ),
-          )
-          .orderBy(
-            desc(alphaBalancesTable.balance),
-            asc(alphaBalancesTable.userId),
-          )
-          .limit(100);
-
-  const rankedEntries = entries.map((entry) => {
-    const username = members.get(entry.userId)?.user.username;
-    if (!username) {
-      throw new Error(
-        `Eligible member ${entry.userId} was not available in the guild member list.`,
-      );
-    }
-
-    return { ...entry, username };
-  });
+      : await (async () => {
+          const [balances, reservedRows] = await Promise.all([
+            db
+              .select({
+                userId: alphaBalancesTable.userId,
+                balance: alphaBalancesTable.balance,
+              })
+              .from(alphaBalancesTable)
+              .where(
+                and(
+                  eq(alphaBalancesTable.guildId, guildId),
+                  inArray(alphaBalancesTable.userId, eligibleMemberIds),
+                ),
+              ),
+            db
+              .select({
+                userId: alphaAuctionBidsTable.userId,
+                amount: sum(alphaAuctionBidsTable.amount),
+              })
+              .from(alphaAuctionBidsTable)
+              .innerJoin(
+                alphaAuctionsTable,
+                eq(alphaAuctionBidsTable.auctionId, alphaAuctionsTable.id),
+              )
+              .where(
+                and(
+                  eq(alphaAuctionsTable.guildId, guildId),
+                  eq(alphaAuctionsTable.status, "active"),
+                  eq(alphaAuctionBidsTable.status, "active"),
+                  inArray(alphaAuctionBidsTable.userId, eligibleMemberIds),
+                ),
+              )
+              .groupBy(alphaAuctionBidsTable.userId),
+          ]);
+          const totalByUser = new Map(
+            balances.map((entry) => [entry.userId, entry.balance]),
+          );
+          for (const entry of reservedRows) {
+            totalByUser.set(
+              entry.userId,
+              (totalByUser.get(entry.userId) ?? 0) + Number(entry.amount ?? 0),
+            );
+          }
+          return [...members.values()]
+            .filter((member) => !member.user.bot)
+            .map((member) => ({
+              userId: member.id,
+              username: member.user.username,
+              balance: totalByUser.get(member.id) ?? 0,
+            }))
+            .filter((entry) => entry.balance > 0)
+            .sort(
+              (a, b) =>
+                b.balance - a.balance || a.userId.localeCompare(b.userId),
+            )
+            .slice(0, 100);
+        })();
 
   return buildLeaderboardMessage(ownerId, rankedEntries, requestedPage);
 }

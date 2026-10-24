@@ -68,7 +68,7 @@ function addCreateFields(subcommand: SlashCommandSubcommandBuilder) {
     .addIntegerOption((option) =>
       option
         .setName("burn_percentage")
-        .setDescription("Winning-bid percentage to burn; remainder goes to Treasury")
+        .setDescription("Winning-bid percentage to burn (default 40%; remainder to Treasury)")
         .setMinValue(0)
         .setMaxValue(100)
         .setRequired(false),
