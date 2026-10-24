@@ -32,6 +32,7 @@ import {
   buildRaidApprovalDm,
   buildActiveRaidsMessage,
   buildRaidEntriesMessage,
+  buildRaidProofModal,
   buildRaidRejectionDm,
 } from "./raid-view";
 
@@ -85,6 +86,29 @@ test("raid decision DMs include the reward balance and rejection guidance", () =
     rejection.description ?? "",
     /no Alpha\$ reward was issued/,
   );
+});
+
+test("raid proof modals request only fields required by the selected X tasks", () => {
+  const collectCustomIds = (value: unknown): string[] => {
+    if (value === null || typeof value !== "object") return [];
+    const record = value as Record<string, unknown>;
+    return [
+      ...(typeof record["custom_id"] === "string"
+        ? [record["custom_id"]]
+        : []),
+      ...Object.values(record).flatMap(collectCustomIds),
+    ];
+  };
+  const fieldIds = (task: "LIKE" | "LIKE+REPOST" | "LIKE+COMMENT+REPOST") =>
+    collectCustomIds(buildRaidProofModal({ id: 55, task }).toJSON()).filter(
+      (id) => id !== "alpha-raid:proof:55",
+    );
+  assert.deepEqual(fieldIds("LIKE"), ["like_proof"]);
+  assert.deepEqual(fieldIds("LIKE+REPOST"), ["repost_url"]);
+  assert.deepEqual(fieldIds("LIKE+COMMENT+REPOST"), [
+    "proof_url",
+    "repost_url",
+  ]);
 });
 
 test("raid proof remains pending until staff approval; rewards are minted once within pool", async () => {
@@ -298,7 +322,7 @@ test("each raid has isolated entries and entry views paginate without crossing r
       guildId,
       creatorId: "raid-test-staff",
       postUrl: "https://x.com/brand/status/202020202",
-      task: "LIKE+COMMENT",
+      task: "LIKE+REPOST",
       reward: 10,
       totalPool: 100,
       endsAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
@@ -317,7 +341,7 @@ test("each raid has isolated entries and entry views paginate without crossing r
       guildId,
       raidId: raidTwo.id,
       userId: memberId,
-      proofUrl: "https://x.com/member/status/404040404",
+      repostUrl: "https://x.com/member/status/404040404",
     });
 
     const raidOnePageOne = await listRaidEntries(guildId, raidOne.id, 0);
@@ -332,6 +356,10 @@ test("each raid has isolated entries and entry views paginate without crossing r
     assert.deepEqual(
       raidTwoEntries.entries.map((entry) => entry.id),
       [raidTwoSubmission.id],
+    );
+    assert.equal(
+      raidTwoEntries.entries[0]?.repostUrl,
+      "https://x.com/member/status/404040404",
     );
     assert.ok(
       raidOnePageOne.entries.every((entry) => entry.raidId === raidOne.id),
@@ -376,5 +404,106 @@ test("each raid has isolated entries and entry views paginate without crossing r
     await db
       .delete(alphaBalancesTable)
       .where(eq(alphaBalancesTable.guildId, guildId));
+  }
+});
+
+test("three pending entries change individually: one paid, one rejected, one remains pending", async () => {
+  const guildId = `raid-test-${randomUUID()}`;
+  let raidId: number | undefined;
+  const userIds = ["member-approve", "member-reject", "member-pending"];
+  try {
+    const raid = await createRaid({
+      guildId,
+      creatorId: "raid-test-staff",
+      postUrl: "https://x.com/brand/status/505050505",
+      task: "LIKE+COMMENT",
+      reward: 20,
+      totalPool: 100,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    raidId = raid.id;
+    const submissions = await Promise.all(
+      userIds.map((userId, index) =>
+        submitRaidProof({
+          guildId,
+          raidId: raid.id,
+          userId,
+          proofUrl: `https://x.com/member${index}/status/${606060600 + index}`,
+        }),
+      ),
+    );
+    assert.deepEqual(submissions.map((entry) => entry.status), [
+      "pending",
+      "pending",
+      "pending",
+    ]);
+
+    await approveRaidSubmission(guildId, submissions[0]!.id, "staff", raid.id);
+    await rejectRaidSubmission(
+      guildId,
+      submissions[1]!.id,
+      "staff",
+      "Proof did not meet the task.",
+      raid.id,
+    );
+    const entries = await listRaidEntries(guildId, raid.id, 0);
+    const statusByMember = Object.fromEntries(
+      entries.entries.map((entry) => [entry.userId, entry.status]),
+    );
+    assert.deepEqual(statusByMember, {
+      "member-approve": "reward_paid",
+      "member-reject": "rejected",
+      "member-pending": "pending",
+    });
+    const balances = await db
+      .select({ userId: alphaBalancesTable.userId, balance: alphaBalancesTable.balance })
+      .from(alphaBalancesTable)
+      .where(eq(alphaBalancesTable.guildId, guildId));
+    assert.deepEqual(
+      balances.map((row) => [row.userId, row.balance]),
+      [["member-approve", 20]],
+    );
+  } finally {
+    if (raidId !== undefined) {
+      await db.delete(alphaRaidsTable).where(eq(alphaRaidsTable.id, raidId));
+    }
+    await db
+      .delete(alphaBalanceTransactionsTable)
+      .where(eq(alphaBalanceTransactionsTable.guildId, guildId));
+    await db
+      .delete(alphaBalancesTable)
+      .where(eq(alphaBalancesTable.guildId, guildId));
+  }
+});
+
+test("comment and repost proof values persist separately under their raid", async () => {
+  const guildId = `raid-test-${randomUUID()}`;
+  const raidIds: number[] = [];
+  try {
+    const raid = await createRaid({
+      guildId,
+      creatorId: "raid-test-staff",
+      postUrl: "https://x.com/brand/status/707070707",
+      task: "LIKE+COMMENT+REPOST",
+      reward: 10,
+      totalPool: 30,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    raidIds.push(raid.id);
+    await submitRaidProof({
+      guildId,
+      raidId: raid.id,
+      userId: "member-with-both-proofs",
+      proofUrl: "https://x.com/member/status/808080808",
+      repostUrl: "https://x.com/member/status/909090909",
+    });
+    const entries = await listRaidEntries(guildId, raid.id, 0);
+    assert.equal(entries.entries[0]?.proofUrl, "https://x.com/member/status/808080808");
+    assert.equal(entries.entries[0]?.repostUrl, "https://x.com/member/status/909090909");
+    assert.equal(entries.entries[0]?.status, "pending");
+  } finally {
+    for (const raidId of raidIds) {
+      await db.delete(alphaRaidsTable).where(eq(alphaRaidsTable.id, raidId));
+    }
   }
 });

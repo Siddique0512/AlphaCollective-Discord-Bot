@@ -9,7 +9,7 @@ export function raidCommand() {
     .addSubcommand((subcommand) =>
       subcommand
         .setName("create")
-        .setDescription("Create a LIKE+COMMENT raid")
+        .setDescription("Create an X engagement raid")
         .addStringOption((option) =>
           option
             .setName("post_url")
@@ -20,8 +20,13 @@ export function raidCommand() {
         .addStringOption((option) =>
           option
             .setName("task")
-            .setDescription("Task members must complete")
-            .addChoices({ name: "LIKE+COMMENT", value: "LIKE+COMMENT" })
+            .setDescription("Tasks members must complete")
+            .addChoices(
+              { name: "Like", value: "LIKE" },
+              { name: "Like + Comment", value: "LIKE+COMMENT" },
+              { name: "Like + Repost (RT)", value: "LIKE+REPOST" },
+              { name: "Like + Comment + Repost (RT)", value: "LIKE+COMMENT+REPOST" },
+            )
             .setRequired(true),
         )
         .addIntegerOption((option) =>

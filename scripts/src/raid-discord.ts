@@ -36,6 +36,7 @@ import {
   buildRaidEmbed,
   buildRaidApprovalDm,
   buildRaidEntriesMessage,
+  buildRaidProofModal,
   buildRaidRejectionDm,
   buildSubmissionReceipt,
   raidButtonPrefix,
@@ -197,7 +198,11 @@ export async function handleRaidCommand(
         creatorId: interaction.user.id,
         channelId: targetChannel.id,
         postUrl: interaction.options.getString("post_url", true),
-        task: "LIKE+COMMENT",
+        task: interaction.options.getString("task", true) as
+          | "LIKE"
+          | "LIKE+COMMENT"
+          | "LIKE+REPOST"
+          | "LIKE+COMMENT+REPOST",
         reward: interaction.options.getInteger("reward", true),
         totalPool: interaction.options.getInteger("pool", true),
         endsAt: parseAuctionEndTime(
@@ -474,7 +479,8 @@ export async function handleRaidRejectModal(
     });
     return;
   }
-  await interaction.deferReply({ ephemeral: true });
+  const fromEntriesMessage = interaction.isFromMessage();
+  if (!fromEntriesMessage) await interaction.deferReply({ ephemeral: true });
   try {
     const decision = raidDecisionFromCustomId(interaction.customId);
     if (decision.action !== "reject-reason") {
@@ -488,6 +494,17 @@ export async function handleRaidRejectModal(
       reason,
       decision.raidId,
     );
+    if (interaction.isFromMessage()) {
+      const raid = await getRaid(guildId, decision.raidId);
+      if (raid) {
+        const entries = await listRaidEntries(
+          guildId,
+          decision.raidId,
+          decision.page,
+        );
+        await interaction.update(buildRaidEntriesMessage(raid, entries));
+      }
+    }
     let dmDelivered = true;
     try {
       const user = await interaction.client.users.fetch(submission.userId);
@@ -504,13 +521,17 @@ export async function handleRaidRejectModal(
         "Raid rejection was saved, but the member DM could not be delivered.",
       );
     }
-    await interaction.editReply(
+    const resultMessage =
       `Rejected Submission #${submission.id}; no Alpha$ was paid. ${
         dmDelivered
           ? "A rejection DM was sent."
           : "The decision was saved, but the member's DM is blocked or unavailable."
-      }`,
-    );
+      }`;
+    if (interaction.replied) {
+      await interaction.followUp({ content: resultMessage, ephemeral: true });
+    } else {
+      await interaction.editReply(resultMessage);
+    }
   } catch (error) {
     await respondError(interaction, error, logger);
   }
@@ -538,21 +559,7 @@ export async function handleRaidSubmitButton(
     ) {
       throw new RaidError("This raid is closed and no longer accepting proof.");
     }
-    const modal = new ModalBuilder()
-      .setCustomId(`${raidButtonPrefix}:proof:${raid.id}`)
-      .setTitle("Submit Your X Comment Link")
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder()
-            .setCustomId("proof_url")
-            .setLabel("Direct link to your comment on X")
-            .setStyle(TextInputStyle.Short)
-            .setPlaceholder("https://x.com/username/status/123456")
-            .setMaxLength(500)
-            .setRequired(true),
-        ),
-      );
-    await interaction.showModal(modal);
+    await interaction.showModal(buildRaidProofModal(raid));
   } catch (error) {
     await respondError(interaction, error, logger);
   }
@@ -579,7 +586,15 @@ export async function handleRaidModal(
       guildId,
       raidId,
       userId: interaction.user.id,
-      proofUrl: interaction.fields.getTextInputValue("proof_url"),
+      proofUrl: raid.task.includes("COMMENT")
+        ? interaction.fields.getTextInputValue("proof_url")
+        : undefined,
+      repostUrl: raid.task.includes("REPOST")
+        ? interaction.fields.getTextInputValue("repost_url")
+        : undefined,
+      likeProof: raid.task === "LIKE"
+        ? interaction.fields.getTextInputValue("like_proof")
+        : undefined,
     });
     await interaction.editReply({
       embeds: [buildSubmissionReceipt(submission, raid)],

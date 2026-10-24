@@ -60,7 +60,9 @@ export const alphaRaidSubmissionsTable = pgTable(
       .references(() => alphaRaidsTable.id, { onDelete: "cascade" }),
     guildId: text("guild_id").notNull(),
     userId: text("user_id").notNull(),
-    proofUrl: text("proof_url").notNull(),
+    proofUrl: text("proof_url"),
+    repostUrl: text("repost_url"),
+    likeProof: text("like_proof"),
     status: text("status").notNull().default("pending"),
     submittedAt: timestamp("submitted_at", { withTimezone: true })
       .notNull()

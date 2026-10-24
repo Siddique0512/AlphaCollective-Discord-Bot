@@ -3,6 +3,9 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } from "discord.js";
 import type {
   AlphaRaid,
@@ -16,7 +19,7 @@ export function buildRaidEmbed(raid: AlphaRaid) {
   return new EmbedBuilder()
     .setColor(embedBorderColor)
     .setAuthor({ name: "🔥 ALPHACOLLECTIVE RAID — ACTIVE" })
-    .setTitle(`Raid #${raid.id} · LIKE+COMMENT`)
+    .setTitle(`Raid #${raid.id} · ${raid.task.replaceAll("+", " + ")}`)
     .setDescription(`[🔗 View X post](${raid.postUrl})`)
     .addFields(
       { name: "Task", value: raid.task, inline: true },
@@ -36,7 +39,7 @@ export function buildRaidEmbed(raid: AlphaRaid) {
       },
     )
     .setFooter({
-      text: "Complete the task on X · Click Verify Completion · Submit your direct comment link",
+      text: "Complete the listed X tasks · Click Verify Completion · Submit the requested proof",
     });
 }
 
@@ -75,7 +78,9 @@ export function buildRaidEntriesMessage(
       id: number;
       raidId: number;
       userId: string;
-      proofUrl: string;
+      proofUrl: string | null;
+      repostUrl: string | null;
+      likeProof: string | null;
       status: string;
       submittedAt: Date;
     }>;
@@ -88,17 +93,24 @@ export function buildRaidEntriesMessage(
     .setColor(embedBorderColor)
     .setTitle(`👥 Raid #${raid.id} Entries`)
     .setDescription(
-      result.entries.length
+      `**Original post:** [View on X](${raid.postUrl})\n\n${
+        result.entries.length
         ? result.entries
             .map((entry) => {
               const status =
                 entry.status === "reward_paid"
                   ? "Reward Paid"
                   : entry.status[0]!.toUpperCase() + entry.status.slice(1);
-              return `<@${entry.userId}> • [View Comment](${entry.proofUrl})\nStatus: **${status}**`;
+              const proofLinks = [
+                entry.proofUrl ? `[View Comment](${entry.proofUrl})` : null,
+                entry.repostUrl ? `[View Repost](${entry.repostUrl})` : null,
+                entry.likeProof ? `Like account: **${entry.likeProof}**` : null,
+              ].filter(Boolean).join(" · ");
+              return `<@${entry.userId}> • ${proofLinks || "Like proof pending staff verification"}\nStatus: **${status}**`;
             })
             .join("\n\n")
-        : "No entries have been submitted for this raid yet.",
+        : "No entries have been submitted for this raid yet."
+      }`,
     )
     .setFooter({
       text: `Raid #${raid.id} · Page ${result.page + 1}/${result.pageCount} · ${result.total} entries`,
@@ -150,25 +162,83 @@ export function buildRaidEntriesMessage(
 }
 
 export function buildProofPrompt(raid: AlphaRaid) {
+  const requiresComment = raid.task.includes("COMMENT");
+  const requiresRepost = raid.task.includes("REPOST");
+  const tasks = raid.task.split("+").join(" + ");
+  const proofInstructions =
+    raid.task === "LIKE"
+      ? "Enter the X username used to like the post. Staff will verify the like manually."
+      : [
+          requiresComment ? "a direct link to your comment" : null,
+          requiresRepost ? "a direct link to your repost" : null,
+        ]
+          .filter(Boolean)
+          .join(" and ");
   const embed = new EmbedBuilder()
     .setColor(embedBorderColor)
     .setTitle("📋 Submit Your Proof")
     .setDescription(
-      `**Task:** ${raid.task}\n**X post:** [View post](${raid.postUrl})\n**Estimated reward:** ${raid.reward.toLocaleString()} Alpha$`,
+      `**Tasks:** ${tasks}\n**X post:** [View post](${raid.postUrl})\n**Proof required:** ${proofInstructions}\n**Estimated reward:** ${raid.reward.toLocaleString()} Alpha$`,
     )
     .addFields({
       name: "Review",
       value:
-        "Your proof will stay Pending until staff verifies the comment on X. A link alone does not earn a reward.",
+        "Your proof stays Pending until staff checks the selected tasks on X. A link or username alone does not earn a reward.",
     });
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${raidButtonPrefix}:submit:${raid.id}`)
-      .setLabel("Submit Proof Link")
+      .setLabel(raid.task === "LIKE" ? "Submit Like Proof" : "Submit Proof")
       .setEmoji("🔗")
       .setStyle(ButtonStyle.Primary),
   );
   return { embeds: [embed], components: [row] };
+}
+
+export function buildRaidProofModal(raid: Pick<AlphaRaid, "id" | "task">) {
+  const modal = new ModalBuilder()
+    .setCustomId(`${raidButtonPrefix}:proof:${raid.id}`)
+    .setTitle("Submit Your X Task Proof");
+  const inputs: TextInputBuilder[] = [];
+  if (raid.task === "LIKE") {
+    inputs.push(
+      new TextInputBuilder()
+        .setCustomId("like_proof")
+        .setLabel("X username used to like the post")
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder("@username")
+        .setMaxLength(16)
+        .setRequired(true),
+    );
+  }
+  if (raid.task.includes("COMMENT")) {
+    inputs.push(
+      new TextInputBuilder()
+        .setCustomId("proof_url")
+        .setLabel("Direct link to your comment on X")
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder("https://x.com/username/status/123456")
+        .setMaxLength(500)
+        .setRequired(true),
+    );
+  }
+  if (raid.task.includes("REPOST")) {
+    inputs.push(
+      new TextInputBuilder()
+        .setCustomId("repost_url")
+        .setLabel("Direct link to your repost on X")
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder("https://x.com/username/status/123456")
+        .setMaxLength(500)
+        .setRequired(true),
+    );
+  }
+  modal.addComponents(
+    ...inputs.map((input) =>
+      new ActionRowBuilder<TextInputBuilder>().addComponents(input),
+    ),
+  );
+  return modal;
 }
 
 export function buildSubmissionReceipt(
@@ -179,7 +249,11 @@ export function buildSubmissionReceipt(
     .setColor(embedBorderColor)
     .setTitle("Proof Submitted")
     .setDescription(
-      `Submission **#${submission.id}** for Raid **#${raid.id}** is **Pending** staff review.\n\n[View your comment link](${submission.proofUrl})\nEstimated reward: **${raid.reward.toLocaleString()} Alpha$**`,
+      `Submission **#${submission.id}** for Raid **#${raid.id}** is **Pending** staff review.\n\n${[
+        submission.proofUrl ? `[View your comment](${submission.proofUrl})` : null,
+        submission.repostUrl ? `[View your repost](${submission.repostUrl})` : null,
+        submission.likeProof ? `X account: ${submission.likeProof}` : null,
+      ].filter(Boolean).join("\n")}\nEstimated reward: **${raid.reward.toLocaleString()} Alpha$**`,
     )
     .setFooter({ text: "Staff will review your proof. You will receive a private update." });
 }

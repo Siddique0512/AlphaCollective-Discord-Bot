@@ -20,6 +20,16 @@ export class RaidError extends Error {
   }
 }
 
+export type RaidTask =
+  | "LIKE"
+  | "LIKE+COMMENT"
+  | "LIKE+REPOST"
+  | "LIKE+COMMENT+REPOST";
+
+function hasRaidTask(task: string, requested: "COMMENT" | "REPOST") {
+  return task.split("+").includes(requested);
+}
+
 export function parseXStatusLink(value: string) {
   const normalized = value.trim();
   let url: URL;
@@ -62,7 +72,7 @@ export async function createRaid(input: {
   creatorId: string;
   channelId?: string;
   postUrl: string;
-  task: "LIKE+COMMENT";
+  task: RaidTask;
   reward: number;
   totalPool: number;
   endsAt: Date;
@@ -236,9 +246,10 @@ export async function submitRaidProof(input: {
   guildId: string;
   raidId: number;
   userId: string;
-  proofUrl: string;
+  proofUrl?: string;
+  repostUrl?: string;
+  likeProof?: string;
 }) {
-  const proof = parseXStatusLink(input.proofUrl);
   return db.transaction(async (tx) => {
     const [raid] = await tx
       .select()
@@ -254,8 +265,37 @@ export async function submitRaidProof(input: {
     if (!raid || raid.status !== "active" || raid.endsAt.getTime() <= Date.now()) {
       throw new RaidError("This raid is no longer accepting proof.");
     }
-    if (proof.postId === raid.postId) {
-      throw new RaidError("Submit a direct link to your comment, not the raid post.");
+    const requiresComment = hasRaidTask(raid.task, "COMMENT");
+    const requiresRepost = hasRaidTask(raid.task, "REPOST");
+    const comment = input.proofUrl ? parseXStatusLink(input.proofUrl) : null;
+    const repost = input.repostUrl ? parseXStatusLink(input.repostUrl) : null;
+    if (requiresComment && !comment) {
+      throw new RaidError("A direct link to your X comment is required for this raid.");
+    }
+    if (!requiresComment && comment) {
+      throw new RaidError("This raid does not request a comment link.");
+    }
+    if (requiresRepost && !repost) {
+      throw new RaidError("A direct link to your X repost is required for this raid.");
+    }
+    if (!requiresRepost && repost) {
+      throw new RaidError("This raid does not request a repost link.");
+    }
+    if (comment && comment.postId === raid.postId) {
+      throw new RaidError("Submit a direct link to your comment, not the original raid post.");
+    }
+    if (repost && repost.postId === raid.postId) {
+      throw new RaidError("Submit a direct link to your repost, not the original raid post.");
+    }
+    const likeProof = input.likeProof?.trim().replace(/^@/, "");
+    if (raid.task === "LIKE" && !likeProof) {
+      throw new RaidError("Enter the X username you used to like the post.");
+    }
+    if (raid.task !== "LIKE" && input.likeProof) {
+      throw new RaidError("This raid does not request an X username field.");
+    }
+    if (likeProof && !/^[A-Za-z0-9_]{1,15}$/.test(likeProof)) {
+      throw new RaidError("Enter a valid X username (up to 15 letters, numbers, or underscores).");
     }
 
     const [submission] = await tx
@@ -264,7 +304,9 @@ export async function submitRaidProof(input: {
         raidId: raid.id,
         guildId: input.guildId,
         userId: input.userId,
-        proofUrl: proof.url,
+        proofUrl: comment?.url ?? null,
+        repostUrl: repost?.url ?? null,
+        likeProof: likeProof ? `@${likeProof}` : null,
         status: "pending",
       })
       .onConflictDoNothing()
@@ -312,6 +354,8 @@ export async function listPendingRaidSubmissions(
       raidId: alphaRaidSubmissionsTable.raidId,
       userId: alphaRaidSubmissionsTable.userId,
       proofUrl: alphaRaidSubmissionsTable.proofUrl,
+      repostUrl: alphaRaidSubmissionsTable.repostUrl,
+      likeProof: alphaRaidSubmissionsTable.likeProof,
       submittedAt: alphaRaidSubmissionsTable.submittedAt,
       postUrl: alphaRaidsTable.postUrl,
       reward: alphaRaidsTable.reward,
@@ -353,6 +397,8 @@ export async function listRaidEntries(
       raidId: alphaRaidSubmissionsTable.raidId,
       userId: alphaRaidSubmissionsTable.userId,
       proofUrl: alphaRaidSubmissionsTable.proofUrl,
+      repostUrl: alphaRaidSubmissionsTable.repostUrl,
+      likeProof: alphaRaidSubmissionsTable.likeProof,
       status: alphaRaidSubmissionsTable.status,
       submittedAt: alphaRaidSubmissionsTable.submittedAt,
     })
