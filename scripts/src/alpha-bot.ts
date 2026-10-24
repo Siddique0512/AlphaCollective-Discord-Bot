@@ -42,8 +42,10 @@ import {
 import {
   handleRaidButton,
   handleRaidCommand,
+  handleRaidDecisionButton,
   handleRaidEntriesButton,
   handleRaidModal,
+  handleRaidRejectModal,
   handleRaidSubmitButton,
   registerRaidCommand,
 } from "./raid-discord";
@@ -446,6 +448,15 @@ async function main() {
 
     if (
       interaction.isButton() &&
+      (interaction.customId.startsWith(`${raidButtonPrefix}:approve:`) ||
+        interaction.customId.startsWith(`${raidButtonPrefix}:reject:`))
+    ) {
+      void handleRaidDecisionButton(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
       interaction.customId.startsWith(`${raidButtonPrefix}:submit:`)
     ) {
       void handleRaidSubmitButton(interaction, guildId, logger);
@@ -457,6 +468,14 @@ async function main() {
       interaction.customId.startsWith(`${raidButtonPrefix}:proof:`)
     ) {
       void handleRaidModal(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId.startsWith(`${raidButtonPrefix}:reject-reason:`)
+    ) {
+      void handleRaidRejectModal(interaction, guildId, logger);
       return;
     }
 

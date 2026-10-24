@@ -104,28 +104,48 @@ export function buildRaidEntriesMessage(
       text: `Raid #${raid.id} · Page ${result.page + 1}/${result.pageCount} · ${result.total} entries`,
     });
   const components =
-    result.pageCount > 1
-      ? [
-          new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder()
-              .setCustomId(
-                `${raidButtonPrefix}:entries-page:${raid.id}:${result.page - 1}`,
-              )
-              .setLabel("Prev")
-              .setEmoji("◀")
-              .setStyle(ButtonStyle.Secondary)
-              .setDisabled(result.page === 0),
-            new ButtonBuilder()
-              .setCustomId(
-                `${raidButtonPrefix}:entries-page:${raid.id}:${result.page + 1}`,
-              )
-              .setLabel("Next")
-              .setEmoji("▶")
-              .setStyle(ButtonStyle.Secondary)
-              .setDisabled(result.page >= result.pageCount - 1),
-          ),
-        ]
-      : [];
+    result.entries
+      .filter((entry) => entry.status === "pending")
+      .map((entry) =>
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(
+              `${raidButtonPrefix}:approve:${raid.id}:${entry.id}:${result.page}`,
+            )
+            .setLabel("Approve")
+            .setEmoji("✅")
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(
+              `${raidButtonPrefix}:reject:${raid.id}:${entry.id}:${result.page}`,
+            )
+            .setLabel("Reject")
+            .setEmoji("❌")
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
+  if (result.pageCount > 1) {
+    components.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            `${raidButtonPrefix}:entries-page:${raid.id}:${result.page - 1}`,
+          )
+          .setLabel("Prev")
+          .setEmoji("◀")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(result.page === 0),
+        new ButtonBuilder()
+          .setCustomId(
+            `${raidButtonPrefix}:entries-page:${raid.id}:${result.page + 1}`,
+          )
+          .setLabel("Next")
+          .setEmoji("▶")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(result.page >= result.pageCount - 1),
+      ),
+    );
+  }
   return { embeds: [embed], components };
 }
 
@@ -161,7 +181,27 @@ export function buildSubmissionReceipt(
     .setDescription(
       `Submission **#${submission.id}** for Raid **#${raid.id}** is **Pending** staff review.\n\n[View your comment link](${submission.proofUrl})\nEstimated reward: **${raid.reward.toLocaleString()} Alpha$**`,
     )
-    .setFooter({ text: "Use /raid status to check the result." });
+    .setFooter({ text: "Staff will review your proof. You will receive a private update." });
+}
+
+export function buildRaidApprovalDm(amount: number, balance: number) {
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("🏆 Raid Reward Approved!")
+    .addFields(
+      { name: "Reward", value: `+${amount.toLocaleString()} Alpha$` },
+      { name: "New Balance", value: `${balance.toLocaleString()} Alpha$` },
+    )
+    .setFooter({ text: "AlphaCollective — keep raiding!" });
+}
+
+export function buildRaidRejectionDm(reason?: string | null) {
+  const text =
+    "Your AlphaCollective raid submission was rejected. Your proof did not meet the raid requirements, so no Alpha$ reward was issued. Please check the task requirements before participating in another raid.";
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("Raid Proof Rejected")
+    .setDescription(reason ? `${text}\n\nStaff note: ${reason}` : text);
 }
 
 export function buildPendingReviewMessage(

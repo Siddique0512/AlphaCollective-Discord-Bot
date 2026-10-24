@@ -10,6 +10,7 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
+  type PermissionsBitField,
 } from "discord.js";
 import type { Logger } from "pino";
 import { raidCommand } from "./raid-command";
@@ -26,15 +27,16 @@ import {
   listPendingRaidSubmissions,
   RaidError,
   rejectRaidSubmission,
+  setRaidPublishedMessage,
   submitRaidProof,
 } from "./raid-service";
 import {
   buildActiveRaidsMessage,
-  buildPendingReviewMessage,
   buildProofPrompt,
   buildRaidEmbed,
+  buildRaidApprovalDm,
   buildRaidEntriesMessage,
-  buildRaidStatusMessage,
+  buildRaidRejectionDm,
   buildSubmissionReceipt,
   raidButtonPrefix,
 } from "./raid-view";
@@ -64,6 +66,23 @@ export async function registerRaidCommand(
 function isStaff(interaction: ChatInputCommandInteraction) {
   return Boolean(
     interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
+  );
+}
+
+function hasModerationPermission(
+  interaction: ButtonInteraction | ModalSubmitInteraction,
+) {
+  return hasRaidModerationPermissions(interaction.memberPermissions);
+}
+
+export function hasRaidModerationPermissions(
+  permissions: Readonly<PermissionsBitField> | null,
+) {
+  return Boolean(
+    permissions?.has(PermissionFlagsBits.Administrator) ||
+      permissions?.has(PermissionFlagsBits.ManageGuild) ||
+      permissions?.has(PermissionFlagsBits.ManageMessages) ||
+      permissions?.has(PermissionFlagsBits.ModerateMembers),
   );
 }
 
@@ -113,6 +132,25 @@ function raidEntriesPageFromCustomId(customId: string) {
   return { raidId, page };
 }
 
+function raidDecisionFromCustomId(customId: string) {
+  const [, action, raidIdText, submissionIdText, pageText] = customId.split(":");
+  const raidId = Number(raidIdText);
+  const submissionId = Number(submissionIdText);
+  const page = Number(pageText);
+  if (
+    !["approve", "reject", "reject-reason"].includes(action ?? "") ||
+    !Number.isSafeInteger(raidId) ||
+    raidId < 1 ||
+    !Number.isSafeInteger(submissionId) ||
+    submissionId < 1 ||
+    !Number.isSafeInteger(page) ||
+    page < 0
+  ) {
+    throw new RaidError("That submission button is no longer valid.");
+  }
+  return { action, raidId, submissionId, page };
+}
+
 export async function handleRaidCommand(
   interaction: ChatInputCommandInteraction,
   guildId: string,
@@ -131,9 +169,6 @@ export async function handleRaidCommand(
     "create",
     "edit",
     "end",
-    "review",
-    "approve",
-    "reject",
   ]);
   if (staffActions.has(subcommand) && !isStaff(interaction)) {
     await interaction.reply({
@@ -144,28 +179,23 @@ export async function handleRaidCommand(
   }
 
   try {
-    if (subcommand === "active") {
-      await interaction.reply(buildActiveRaidsMessage(await listActiveRaids(guildId)));
-      return;
-    }
-
-    if (subcommand === "status") {
-      await interaction.deferReply({ ephemeral: true });
-      const raidId = interaction.options.getInteger("raid_id") ?? undefined;
-      const submissions = await listMemberRaidSubmissions(
-        guildId,
-        interaction.user.id,
-        raidId,
-      );
-      await interaction.editReply(buildRaidStatusMessage(submissions));
-      return;
-    }
-
     if (subcommand === "create") {
       await interaction.deferReply({ ephemeral: true });
+      const targetChannelId =
+        interaction.options.getChannel("channel")?.id ?? interaction.channelId;
+      const targetChannel =
+        await interaction.guild?.channels.fetch(targetChannelId);
+      if (
+        !targetChannel ||
+        !targetChannel.isTextBased() ||
+        !("send" in targetChannel)
+      ) {
+        throw new RaidError("Choose a server text channel where the bot can post.");
+      }
       const raid = await createRaid({
         guildId,
         creatorId: interaction.user.id,
+        channelId: targetChannel.id,
         postUrl: interaction.options.getString("post_url", true),
         task: "LIKE+COMMENT",
         reward: interaction.options.getInteger("reward", true),
@@ -174,11 +204,23 @@ export async function handleRaidCommand(
           interaction.options.getString("deadline", true),
         ),
       });
-      await interaction.editReply({
-        embeds: [buildRaidEmbed(raid)],
-        content: `Created Raid #${raid.id}. Members can find it with /raid active.`,
-        components: [],
-      });
+      try {
+        const message = await targetChannel.send(buildActiveRaidsMessage([raid]));
+        await setRaidPublishedMessage(
+          guildId,
+          raid.id,
+          targetChannel.id,
+          message.id,
+        );
+        await interaction.editReply(
+          `Created and published Raid #${raid.id} in <#${targetChannel.id}>.`,
+        );
+      } catch (error) {
+        await endRaid(guildId, raid.id).catch(() => undefined);
+        throw new RaidError(
+          `Raid #${raid.id} could not be published. It has been closed; check that the bot can send messages in <#${targetChannel.id}>.`,
+        );
+      }
       return;
     }
 
@@ -220,43 +262,6 @@ export async function handleRaidCommand(
         interaction.options.getInteger("raid_id", true),
       );
       await interaction.editReply(`Ended Raid #${raid.id}. Existing pending proofs can still be reviewed.`);
-      return;
-    }
-
-    if (subcommand === "review") {
-      await interaction.deferReply({ ephemeral: true });
-      const submissions = await listPendingRaidSubmissions(
-        guildId,
-        interaction.options.getInteger("raid_id") ?? undefined,
-      );
-      await interaction.editReply(buildPendingReviewMessage(submissions));
-      return;
-    }
-
-    if (subcommand === "approve") {
-      await interaction.deferReply({ ephemeral: true });
-      const result = await approveRaidSubmission(
-        guildId,
-        interaction.options.getInteger("submission_id", true),
-        interaction.user.id,
-      );
-      await interaction.editReply(
-        `Approved and paid Submission #${result.submission.id}: **${result.amount.toLocaleString()} Alpha$** to <@${result.submission.userId}>. Updated available balance: **${result.balanceAfter.toLocaleString()} Alpha$**.`,
-      );
-      return;
-    }
-
-    if (subcommand === "reject") {
-      await interaction.deferReply({ ephemeral: true });
-      const submission = await rejectRaidSubmission(
-        guildId,
-        interaction.options.getInteger("submission_id", true),
-        interaction.user.id,
-        interaction.options.getString("reason", true),
-      );
-      await interaction.editReply(
-        `Rejected Submission #${submission.id}. No Alpha$ was paid.`,
-      );
       return;
     }
 
@@ -312,13 +317,11 @@ export async function handleRaidEntriesButton(
     const isPage = interaction.customId.startsWith(
       `${raidButtonPrefix}:entries-page:`,
     );
-    const canViewProofs = Boolean(
-      interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
-    );
+    const canViewProofs = hasModerationPermission(interaction);
     if (!canViewProofs) {
       await interaction.reply({
         content:
-          "Proof entries and comment links are private to staff with Manage Server. Use /raid status to privately view your own submission.",
+          "Proof entries and comment links are private to staff with moderation permissions. You will receive a private message when your submission is reviewed.",
         ephemeral: true,
       });
       return;
@@ -333,6 +336,181 @@ export async function handleRaidEntriesButton(
     } else {
       await interaction.reply({ ...view, ephemeral: true });
     }
+  } catch (error) {
+    await respondError(interaction, error, logger);
+  }
+}
+
+export async function handleRaidDecisionButton(
+  interaction: ButtonInteraction,
+  guildId: string,
+  logger: Logger,
+) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "AlphaCollective raids are only available in the configured server.",
+      ephemeral: true,
+    });
+    return;
+  }
+  if (!hasModerationPermission(interaction)) {
+    await interaction.reply({
+      content: "Only staff with Discord moderation permissions can review raid proofs.",
+      ephemeral: true,
+    });
+    return;
+  }
+  try {
+    const decision = raidDecisionFromCustomId(interaction.customId);
+    if (decision.action !== "approve" && decision.action !== "reject") {
+      throw new RaidError("That decision button is no longer valid.");
+    }
+    if (decision.action === "reject") {
+      const modal = new ModalBuilder()
+        .setCustomId(
+          `${raidButtonPrefix}:reject-reason:${decision.raidId}:${decision.submissionId}:${decision.page}`,
+        )
+        .setTitle("Reject Raid Proof")
+        .addComponents(
+          new ActionRowBuilder<TextInputBuilder>().addComponents(
+            new TextInputBuilder()
+              .setCustomId("reason")
+              .setLabel("Reason (optional)")
+              .setStyle(TextInputStyle.Paragraph)
+              .setMaxLength(500)
+              .setRequired(false),
+          ),
+        );
+      await interaction.showModal(modal);
+      return;
+    }
+
+    await interaction.deferUpdate();
+    let payment: Awaited<ReturnType<typeof approveRaidSubmission>>;
+    try {
+      payment = await approveRaidSubmission(
+        guildId,
+        decision.submissionId,
+        interaction.user.id,
+        decision.raidId,
+      );
+    } catch (error) {
+      await interaction.followUp({
+        content:
+          error instanceof RaidError
+            ? error.message
+            : "Approval failed. No reward was paid.",
+        ephemeral: true,
+      });
+      return;
+    }
+
+    let dmDelivered = true;
+    try {
+      const user = await interaction.client.users.fetch(payment.submission.userId);
+      await user.send({
+        embeds: [
+          buildRaidApprovalDm(payment.amount, payment.balanceAfter),
+        ],
+      });
+    } catch (error) {
+      dmDelivered = false;
+      logger.info(
+        {
+          err: error,
+          guildId,
+          userId: payment.submission.userId,
+          raidId: decision.raidId,
+        },
+        "Raid reward was paid, but the member DM could not be delivered.",
+      );
+    }
+
+    try {
+      const raid = await getRaid(guildId, decision.raidId);
+      if (raid) {
+        const entries = await listRaidEntries(
+          guildId,
+          decision.raidId,
+          decision.page,
+        );
+        await interaction.editReply(buildRaidEntriesMessage(raid, entries));
+      }
+    } catch (error) {
+      logger.warn(
+        { err: error, raidId: decision.raidId },
+        "Payment succeeded, but the entries view could not be refreshed.",
+      );
+    }
+    await interaction.followUp({
+      content: `Approved Raid #${decision.raidId}; paid **${payment.amount.toLocaleString()} Alpha$** to <@${payment.submission.userId}>. ${
+        dmDelivered
+          ? "A confirmation DM was sent."
+          : "The reward was paid, but the member's DM is blocked or unavailable."
+      }`,
+      ephemeral: true,
+    });
+  } catch (error) {
+    await respondError(interaction, error, logger);
+  }
+}
+
+export async function handleRaidRejectModal(
+  interaction: ModalSubmitInteraction,
+  guildId: string,
+  logger: Logger,
+) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "AlphaCollective raids are only available in the configured server.",
+      ephemeral: true,
+    });
+    return;
+  }
+  if (!hasModerationPermission(interaction)) {
+    await interaction.reply({
+      content: "Only staff with Discord moderation permissions can review raid proofs.",
+      ephemeral: true,
+    });
+    return;
+  }
+  await interaction.deferReply({ ephemeral: true });
+  try {
+    const decision = raidDecisionFromCustomId(interaction.customId);
+    if (decision.action !== "reject-reason") {
+      throw new RaidError("That rejection form is no longer valid.");
+    }
+    const reason = interaction.fields.getTextInputValue("reason").trim();
+    const submission = await rejectRaidSubmission(
+      guildId,
+      decision.submissionId,
+      interaction.user.id,
+      reason,
+      decision.raidId,
+    );
+    let dmDelivered = true;
+    try {
+      const user = await interaction.client.users.fetch(submission.userId);
+      await user.send({ embeds: [buildRaidRejectionDm(reason)] });
+    } catch (error) {
+      dmDelivered = false;
+      logger.info(
+        {
+          err: error,
+          guildId,
+          userId: submission.userId,
+          raidId: decision.raidId,
+        },
+        "Raid rejection was saved, but the member DM could not be delivered.",
+      );
+    }
+    await interaction.editReply(
+      `Rejected Submission #${submission.id}; no Alpha$ was paid. ${
+        dmDelivered
+          ? "A rejection DM was sent."
+          : "The decision was saved, but the member's DM is blocked or unavailable."
+      }`,
+    );
   } catch (error) {
     await respondError(interaction, error, logger);
   }

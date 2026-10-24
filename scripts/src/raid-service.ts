@@ -60,6 +60,7 @@ function assertPositiveInteger(value: number, label: string) {
 export async function createRaid(input: {
   guildId: string;
   creatorId: string;
+  channelId?: string;
   postUrl: string;
   task: "LIKE+COMMENT";
   reward: number;
@@ -81,6 +82,7 @@ export async function createRaid(input: {
     .values({
       guildId: input.guildId,
       creatorId: input.creatorId,
+      channelId: input.channelId,
       postUrl: post.url,
       postId: post.postId,
       task: input.task,
@@ -92,6 +94,26 @@ export async function createRaid(input: {
     })
     .returning();
   if (!raid) throw new RaidError("Raid could not be created.");
+  return raid;
+}
+
+export async function setRaidPublishedMessage(
+  guildId: string,
+  raidId: number,
+  channelId: string,
+  messageId: string,
+) {
+  const [raid] = await db
+    .update(alphaRaidsTable)
+    .set({ channelId, messageId })
+    .where(
+      and(
+        eq(alphaRaidsTable.guildId, guildId),
+        eq(alphaRaidsTable.id, raidId),
+      ),
+    )
+    .returning();
+  if (!raid) throw new RaidError("Raid was not found after publishing.");
   return raid;
 }
 
@@ -309,7 +331,7 @@ export async function listRaidEntries(
   guildId: string,
   raidId: number,
   page: number,
-  pageSize = 10,
+  pageSize = 4,
 ) {
   if (!Number.isSafeInteger(page) || page < 0) {
     throw new RaidError("That entries page is invalid.");
@@ -378,6 +400,7 @@ export async function approveRaidSubmission(
   guildId: string,
   submissionId: number,
   staffId: string,
+  expectedRaidId?: number,
 ) {
   return db.transaction(async (tx) => {
     const [submission] = await tx
@@ -387,6 +410,9 @@ export async function approveRaidSubmission(
         and(
           eq(alphaRaidSubmissionsTable.guildId, guildId),
           eq(alphaRaidSubmissionsTable.id, submissionId),
+          ...(expectedRaidId === undefined
+            ? []
+            : [eq(alphaRaidSubmissionsTable.raidId, expectedRaidId)]),
         ),
       )
       .for("update")
@@ -505,6 +531,7 @@ export async function rejectRaidSubmission(
   submissionId: number,
   staffId: string,
   reason: string,
+  expectedRaidId?: number,
 ) {
   return db.transaction(async (tx) => {
     const [submission] = await tx
@@ -514,6 +541,9 @@ export async function rejectRaidSubmission(
         and(
           eq(alphaRaidSubmissionsTable.guildId, guildId),
           eq(alphaRaidSubmissionsTable.id, submissionId),
+          ...(expectedRaidId === undefined
+            ? []
+            : [eq(alphaRaidSubmissionsTable.raidId, expectedRaidId)]),
         ),
       )
       .for("update")

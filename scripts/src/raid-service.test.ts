@@ -13,20 +13,26 @@ import {
   pool,
 } from "@workspace/db";
 import { raidCommand } from "./raid-command";
+import { PermissionFlagsBits, PermissionsBitField } from "discord.js";
+import { hasRaidModerationPermissions } from "./raid-discord";
 import {
   approveRaidSubmission,
   createRaid,
   editRaid,
   endRaid,
+  getRaid,
   listRaidEntries,
   parseXStatusLink,
   RaidError,
   rejectRaidSubmission,
   submitRaidProof,
+  setRaidPublishedMessage,
 } from "./raid-service";
 import {
+  buildRaidApprovalDm,
   buildActiveRaidsMessage,
   buildRaidEntriesMessage,
+  buildRaidRejectionDm,
 } from "./raid-view";
 
 after(async () => {
@@ -48,19 +54,37 @@ test("X post links are constrained to direct HTTPS X status URLs", () => {
   );
 });
 
-test("raid slash command includes public raids, private status, and staff review actions", () => {
+test("raid slash command keeps creation and management, removing the retired review commands", () => {
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
-  assert.deepEqual(subcommands, [
-    "create",
-    "edit",
-    "end",
-    "active",
-    "status",
-    "review",
-    "approve",
-    "reject",
-  ]);
+  assert.deepEqual(subcommands, ["create", "edit", "end"]);
+});
+
+test("raid moderation controls require a moderation permission", () => {
+  assert.equal(
+    hasRaidModerationPermissions(new PermissionsBitField(PermissionFlagsBits.ManageMessages)),
+    true,
+  );
+  assert.equal(
+    hasRaidModerationPermissions(new PermissionsBitField(PermissionFlagsBits.ModerateMembers)),
+    true,
+  );
+  assert.equal(
+    hasRaidModerationPermissions(new PermissionsBitField(PermissionFlagsBits.ViewChannel)),
+    false,
+  );
+  assert.equal(hasRaidModerationPermissions(null), false);
+});
+
+test("raid decision DMs include the reward balance and rejection guidance", () => {
+  const approval = buildRaidApprovalDm(20, 80).toJSON();
+  assert.match(JSON.stringify(approval), /20 Alpha\$/);
+  assert.match(JSON.stringify(approval), /80 Alpha\$/);
+  const rejection = buildRaidRejectionDm().toJSON();
+  assert.match(
+    rejection.description ?? "",
+    /no Alpha\$ reward was issued/,
+  );
 });
 
 test("raid proof remains pending until staff approval; rewards are minted once within pool", async () => {
@@ -253,6 +277,7 @@ test("each raid has isolated entries and entry views paginate without crossing r
     const raidOne = await createRaid({
       guildId,
       creatorId: "raid-test-staff",
+      channelId: "raid-test-channel",
       postUrl: "https://x.com/brand/status/101010101",
       task: "LIKE+COMMENT",
       reward: 10,
@@ -260,6 +285,15 @@ test("each raid has isolated entries and entry views paginate without crossing r
       endsAt: new Date(Date.now() + 60 * 60 * 1000),
     });
     raidIds.push(raidOne.id);
+    await setRaidPublishedMessage(
+      guildId,
+      raidOne.id,
+      "raid-test-channel",
+      "raid-test-message",
+    );
+    const publishedRaid = await getRaid(guildId, raidOne.id);
+    assert.equal(publishedRaid?.channelId, "raid-test-channel");
+    assert.equal(publishedRaid?.messageId, "raid-test-message");
     const raidTwo = await createRaid({
       guildId,
       creatorId: "raid-test-staff",
@@ -288,10 +322,12 @@ test("each raid has isolated entries and entry views paginate without crossing r
 
     const raidOnePageOne = await listRaidEntries(guildId, raidOne.id, 0);
     const raidOnePageTwo = await listRaidEntries(guildId, raidOne.id, 1);
+    const raidOnePageThree = await listRaidEntries(guildId, raidOne.id, 2);
     const raidTwoEntries = await listRaidEntries(guildId, raidTwo.id, 0);
     assert.equal(raidOnePageOne.total, 11);
-    assert.equal(raidOnePageOne.entries.length, 10);
-    assert.equal(raidOnePageTwo.entries.length, 1);
+    assert.equal(raidOnePageOne.entries.length, 4);
+    assert.equal(raidOnePageTwo.entries.length, 4);
+    assert.equal(raidOnePageThree.entries.length, 3);
     assert.equal(raidTwoEntries.total, 1);
     assert.deepEqual(
       raidTwoEntries.entries.map((entry) => entry.id),
@@ -327,9 +363,9 @@ test("each raid has isolated entries and entry views paginate without crossing r
     const pageView = buildRaidEntriesMessage(raidOne, raidOnePageOne);
     assert.match(
       pageView.embeds[0]?.toJSON().footer?.text ?? "",
-      /Raid #\d+ · Page 1\/2 · 11 entries/,
+      /Raid #\d+ · Page 1\/3 · 11 entries/,
     );
-    assert.equal(pageView.components.length, 1);
+  assert.equal(pageView.components.length, 5);
   } finally {
     for (const raidId of raidIds) {
       await db.delete(alphaRaidsTable).where(eq(alphaRaidsTable.id, raidId));

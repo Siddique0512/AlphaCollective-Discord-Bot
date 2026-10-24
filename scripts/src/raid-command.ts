@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from "discord.js";
+import { ChannelType, SlashCommandBuilder } from "discord.js";
 
 const maxAlpha = 2_147_483_647;
 
@@ -46,6 +46,12 @@ export function raidCommand() {
             .setDescription("Duration such as 6h, 2d, or ISO date-time with timezone")
             .setMaxLength(100)
             .setRequired(true),
+        )
+        .addChannelOption((option) =>
+          option
+            .setName("channel")
+            .setDescription("Public channel for this raid (defaults to this channel)")
+            .addChannelTypes(ChannelType.GuildText),
         ),
     )
     .addSubcommand((subcommand) =>
@@ -95,62 +101,6 @@ export function raidCommand() {
             .setName("raid_id")
             .setDescription("Raid ID to end")
             .setMinValue(1)
-            .setRequired(true),
-        ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand.setName("active").setDescription("Show active raids"),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("status")
-        .setDescription("Privately view your raid submission status")
-        .addIntegerOption((option) =>
-          option
-            .setName("raid_id")
-            .setDescription("Optional raid ID")
-            .setMinValue(1),
-        ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("review")
-        .setDescription("List pending proof submissions for staff review")
-        .addIntegerOption((option) =>
-          option
-            .setName("raid_id")
-            .setDescription("Optional raid ID")
-            .setMinValue(1),
-        ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("approve")
-        .setDescription("Approve proof after manually verifying it on X")
-        .addIntegerOption((option) =>
-          option
-            .setName("submission_id")
-            .setDescription("Submission ID from /raid review")
-            .setMinValue(1)
-            .setRequired(true),
-        ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("reject")
-        .setDescription("Reject a pending proof submission")
-        .addIntegerOption((option) =>
-          option
-            .setName("submission_id")
-            .setDescription("Submission ID from /raid review")
-            .setMinValue(1)
-            .setRequired(true),
-        )
-        .addStringOption((option) =>
-          option
-            .setName("reason")
-            .setDescription("Reason shown to the member in /raid status")
-            .setMaxLength(500)
             .setRequired(true),
         ),
     )

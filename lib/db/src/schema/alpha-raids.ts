@@ -17,6 +17,8 @@ export const alphaRaidsTable = pgTable(
     id: serial("id").primaryKey(),
     guildId: text("guild_id").notNull(),
     creatorId: text("creator_id").notNull(),
+    channelId: text("channel_id"),
+    messageId: text("message_id"),
     postUrl: text("post_url").notNull(),
     postId: text("post_id").notNull(),
     task: text("task").notNull().default("LIKE+COMMENT"),
