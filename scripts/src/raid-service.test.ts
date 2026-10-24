@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { and, eq } from "drizzle-orm";
 import {
   alphaBalanceTransactionsTable,
@@ -18,11 +18,20 @@ import {
   createRaid,
   editRaid,
   endRaid,
+  listRaidEntries,
   parseXStatusLink,
   RaidError,
   rejectRaidSubmission,
   submitRaidProof,
 } from "./raid-service";
+import {
+  buildActiveRaidsMessage,
+  buildRaidEntriesMessage,
+} from "./raid-view";
+
+after(async () => {
+  await pool.end();
+});
 
 test("X post links are constrained to direct HTTPS X status URLs", () => {
   assert.deepEqual(
@@ -232,6 +241,104 @@ test("raid proof remains pending until staff approval; rewards are minted once w
     await db
       .delete(alphaBalancesTable)
       .where(eq(alphaBalancesTable.guildId, guildId));
-    await pool.end();
+  }
+});
+
+test("each raid has isolated entries and entry views paginate without crossing raid IDs", async () => {
+  const guildId = `raid-test-${randomUUID()}`;
+  const memberId = "raid-isolation-member";
+  const raidIds: number[] = [];
+
+  try {
+    const raidOne = await createRaid({
+      guildId,
+      creatorId: "raid-test-staff",
+      postUrl: "https://x.com/brand/status/101010101",
+      task: "LIKE+COMMENT",
+      reward: 10,
+      totalPool: 200,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    raidIds.push(raidOne.id);
+    const raidTwo = await createRaid({
+      guildId,
+      creatorId: "raid-test-staff",
+      postUrl: "https://x.com/brand/status/202020202",
+      task: "LIKE+COMMENT",
+      reward: 10,
+      totalPool: 100,
+      endsAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
+    });
+    raidIds.push(raidTwo.id);
+
+    for (let index = 0; index < 11; index += 1) {
+      await submitRaidProof({
+        guildId,
+        raidId: raidOne.id,
+        userId: `${memberId}-${index}`,
+        proofUrl: `https://x.com/member${index}/status/${303030300 + index}`,
+      });
+    }
+    const raidTwoSubmission = await submitRaidProof({
+      guildId,
+      raidId: raidTwo.id,
+      userId: memberId,
+      proofUrl: "https://x.com/member/status/404040404",
+    });
+
+    const raidOnePageOne = await listRaidEntries(guildId, raidOne.id, 0);
+    const raidOnePageTwo = await listRaidEntries(guildId, raidOne.id, 1);
+    const raidTwoEntries = await listRaidEntries(guildId, raidTwo.id, 0);
+    assert.equal(raidOnePageOne.total, 11);
+    assert.equal(raidOnePageOne.entries.length, 10);
+    assert.equal(raidOnePageTwo.entries.length, 1);
+    assert.equal(raidTwoEntries.total, 1);
+    assert.deepEqual(
+      raidTwoEntries.entries.map((entry) => entry.id),
+      [raidTwoSubmission.id],
+    );
+    assert.ok(
+      raidOnePageOne.entries.every((entry) => entry.raidId === raidOne.id),
+    );
+    assert.ok(raidTwoEntries.entries.every((entry) => entry.raidId === raidTwo.id));
+
+    const publicRaids = buildActiveRaidsMessage([raidOne, raidTwo]);
+    assert.equal(publicRaids.embeds.length, 2);
+    assert.equal(publicRaids.components.length, 2);
+    assert.deepEqual(
+      publicRaids.components.map((row) =>
+        row
+          .toJSON()
+          .components.map((button) =>
+            "custom_id" in button ? button.custom_id : undefined,
+          ),
+      ),
+      [
+        [
+          `alpha-raid:verify:${raidOne.id}`,
+          `alpha-raid:entries:${raidOne.id}:0`,
+        ],
+        [
+          `alpha-raid:verify:${raidTwo.id}`,
+          `alpha-raid:entries:${raidTwo.id}:0`,
+        ],
+      ],
+    );
+    const pageView = buildRaidEntriesMessage(raidOne, raidOnePageOne);
+    assert.match(
+      pageView.embeds[0]?.toJSON().footer?.text ?? "",
+      /Raid #\d+ · Page 1\/2 · 11 entries/,
+    );
+    assert.equal(pageView.components.length, 1);
+  } finally {
+    for (const raidId of raidIds) {
+      await db.delete(alphaRaidsTable).where(eq(alphaRaidsTable.id, raidId));
+    }
+    await db
+      .delete(alphaBalanceTransactionsTable)
+      .where(eq(alphaBalanceTransactionsTable.guildId, guildId));
+    await db
+      .delete(alphaBalancesTable)
+      .where(eq(alphaBalancesTable.guildId, guildId));
   }
 });

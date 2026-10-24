@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, sql } from "drizzle-orm";
 import {
   alphaBalanceTransactionsTable,
   alphaBalancesTable,
@@ -303,6 +303,43 @@ export async function listPendingRaidSubmissions(
     .where(and(...filters))
     .orderBy(asc(alphaRaidSubmissionsTable.submittedAt))
     .limit(10);
+}
+
+export async function listRaidEntries(
+  guildId: string,
+  raidId: number,
+  page: number,
+  pageSize = 10,
+) {
+  if (!Number.isSafeInteger(page) || page < 0) {
+    throw new RaidError("That entries page is invalid.");
+  }
+  const filter = and(
+    eq(alphaRaidSubmissionsTable.guildId, guildId),
+    eq(alphaRaidSubmissionsTable.raidId, raidId),
+  );
+  const [countResult] = await db
+    .select({ total: count() })
+    .from(alphaRaidSubmissionsTable)
+    .where(filter);
+  const total = countResult?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+  const entries = await db
+    .select({
+      id: alphaRaidSubmissionsTable.id,
+      raidId: alphaRaidSubmissionsTable.raidId,
+      userId: alphaRaidSubmissionsTable.userId,
+      proofUrl: alphaRaidSubmissionsTable.proofUrl,
+      status: alphaRaidSubmissionsTable.status,
+      submittedAt: alphaRaidSubmissionsTable.submittedAt,
+    })
+    .from(alphaRaidSubmissionsTable)
+    .where(filter)
+    .orderBy(asc(alphaRaidSubmissionsTable.id))
+    .limit(pageSize)
+    .offset(currentPage * pageSize);
+  return { entries, total, page: currentPage, pageCount };
 }
 
 export async function listMemberRaidSubmissions(

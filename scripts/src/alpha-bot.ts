@@ -42,6 +42,7 @@ import {
 import {
   handleRaidButton,
   handleRaidCommand,
+  handleRaidEntriesButton,
   handleRaidModal,
   handleRaidSubmitButton,
   registerRaidCommand,
@@ -431,6 +432,15 @@ async function main() {
       interaction.customId.startsWith(`${raidButtonPrefix}:verify:`)
     ) {
       void handleRaidButton(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      (interaction.customId.startsWith(`${raidButtonPrefix}:entries:`) ||
+        interaction.customId.startsWith(`${raidButtonPrefix}:entries-page:`))
+    ) {
+      void handleRaidEntriesButton(interaction, guildId, logger);
       return;
     }
 

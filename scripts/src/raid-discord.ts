@@ -20,6 +20,7 @@ import {
   editRaid,
   endRaid,
   getRaid,
+  listRaidEntries,
   listActiveRaids,
   listMemberRaidSubmissions,
   listPendingRaidSubmissions,
@@ -32,6 +33,7 @@ import {
   buildPendingReviewMessage,
   buildProofPrompt,
   buildRaidEmbed,
+  buildRaidEntriesMessage,
   buildRaidStatusMessage,
   buildSubmissionReceipt,
   raidButtonPrefix,
@@ -98,6 +100,17 @@ function raidIdFromCustomId(customId: string) {
     throw new RaidError("That raid button is no longer valid.");
   }
   return value;
+}
+
+function raidEntriesPageFromCustomId(customId: string) {
+  const [, , raidIdText, pageText] = customId.split(":");
+  const raidId = Number(raidIdText);
+  const page = Number(pageText);
+  if (!Number.isSafeInteger(raidId) || raidId < 1 ||
+      !Number.isSafeInteger(page) || page < 0) {
+    throw new RaidError("That raid entries button is no longer valid.");
+  }
+  return { raidId, page };
 }
 
 export async function handleRaidCommand(
@@ -278,6 +291,48 @@ export async function handleRaidButton(
       ...buildProofPrompt(raid),
       ephemeral: true,
     });
+  } catch (error) {
+    await respondError(interaction, error, logger);
+  }
+}
+
+export async function handleRaidEntriesButton(
+  interaction: ButtonInteraction,
+  guildId: string,
+  logger: Logger,
+) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "AlphaCollective raids are only available in the configured server.",
+      ephemeral: true,
+    });
+    return;
+  }
+  try {
+    const isPage = interaction.customId.startsWith(
+      `${raidButtonPrefix}:entries-page:`,
+    );
+    const canViewProofs = Boolean(
+      interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
+    );
+    if (!canViewProofs) {
+      await interaction.reply({
+        content:
+          "Proof entries and comment links are private to staff with Manage Server. Use /raid status to privately view your own submission.",
+        ephemeral: true,
+      });
+      return;
+    }
+    const { raidId, page } = raidEntriesPageFromCustomId(interaction.customId);
+    const raid = await getRaid(guildId, raidId);
+    if (!raid) throw new RaidError("Raid was not found.");
+    const result = await listRaidEntries(guildId, raidId, page);
+    const view = buildRaidEntriesMessage(raid, result);
+    if (isPage) {
+      await interaction.update(view);
+    } else {
+      await interaction.reply({ ...view, ephemeral: true });
+    }
   } catch (error) {
     await respondError(interaction, error, logger);
   }

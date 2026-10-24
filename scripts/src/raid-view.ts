@@ -52,15 +52,81 @@ export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(`${raidButtonPrefix}:verify:${raid.id}`)
-        .setLabel(`Verify Completion · Raid ${raid.id}`)
+        .setLabel("Verify Completion")
         .setEmoji("✅")
         .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`${raidButtonPrefix}:entries:${raid.id}:0`)
+        .setLabel("View Entries")
+        .setEmoji("👥")
+        .setStyle(ButtonStyle.Secondary),
     ),
   );
   return {
     embeds: raids.map(buildRaidEmbed),
     components: rows,
   };
+}
+
+export function buildRaidEntriesMessage(
+  raid: AlphaRaid,
+  result: {
+    entries: Array<{
+      id: number;
+      raidId: number;
+      userId: string;
+      proofUrl: string;
+      status: string;
+      submittedAt: Date;
+    }>;
+    total: number;
+    page: number;
+    pageCount: number;
+  },
+) {
+  const embed = new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle(`👥 Raid #${raid.id} Entries`)
+    .setDescription(
+      result.entries.length
+        ? result.entries
+            .map((entry) => {
+              const status =
+                entry.status === "reward_paid"
+                  ? "Reward Paid"
+                  : entry.status[0]!.toUpperCase() + entry.status.slice(1);
+              return `<@${entry.userId}> • [View Comment](${entry.proofUrl})\nStatus: **${status}**`;
+            })
+            .join("\n\n")
+        : "No entries have been submitted for this raid yet.",
+    )
+    .setFooter({
+      text: `Raid #${raid.id} · Page ${result.page + 1}/${result.pageCount} · ${result.total} entries`,
+    });
+  const components =
+    result.pageCount > 1
+      ? [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(
+                `${raidButtonPrefix}:entries-page:${raid.id}:${result.page - 1}`,
+              )
+              .setLabel("Prev")
+              .setEmoji("◀")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(result.page === 0),
+            new ButtonBuilder()
+              .setCustomId(
+                `${raidButtonPrefix}:entries-page:${raid.id}:${result.page + 1}`,
+              )
+              .setLabel("Next")
+              .setEmoji("▶")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(result.page >= result.pageCount - 1),
+          ),
+        ]
+      : [];
+  return { embeds: [embed], components };
 }
 
 export function buildProofPrompt(raid: AlphaRaid) {
