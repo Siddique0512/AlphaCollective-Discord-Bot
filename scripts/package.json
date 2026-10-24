@@ -8,6 +8,7 @@
     "alpha-bot": "tsx ./src/alpha-bot.ts",
     "start:production": "node ./production.mjs",
     "check:production": "node ./production.mjs --check",
+    "prepare:orihost": "node ./prepare-orihost.mjs",
     "test": "tsx --test ./src/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

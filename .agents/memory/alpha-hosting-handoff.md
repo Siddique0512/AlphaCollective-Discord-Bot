@@ -15,3 +15,11 @@ handoff and require a demonstrated backup restore before cutover.
 
 **Why:** Startup background tasks can legitimately change the copied economy,
 making a later comparison with the frozen source misleading.
+
+Orihost Tier 3 is also a preparation target, not authorization to deploy, purchase,
+move data, or shut down Replit. Keep Replit intact until a separately approved
+exclusive-gateway handoff. Provider/runtime and database-access questions are in
+`docs/orihost-tier-3.md`.
+
+**Why:** The user requested compatibility preparation while preserving all existing
+features/data and explicitly prohibited deployment, purchases, or shutting down Replit.

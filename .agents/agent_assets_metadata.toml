@@ -42,3 +42,17 @@ mtime_ms = 1792841146215
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/6391909c-7940-4917-b20d-777e9a1831a8/2eb5da42-ccf6-4204-b746-efe6071c344a"
 storage_version_token = "1792841189402411"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "D6QEQLH0nlqULBpwepi_7"
+uri = "file://docs/orihost-tier-3.md"
+type = "text"
+title = "Orihost Tier 3 compatibility and deployment plan"
+description = "Exact Node.js files and commands, safe standby setup, PostgreSQL blockers, test results, and questions to confirm with Orihost. No deployment performed."
+logical_id = "77733c2b-acc6-4b5a-b027-d5421ea54c89"
+content_hash = "sha256:7095db26bece1234fbbc1df580cc0a83ec52b133475e58e27e2212c85a302afc"
+size = 11326
+mtime_ms = 1792848878448
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/77733c2b-acc6-4b5a-b027-d5421ea54c89/bb03e2e9-8edf-4797-8b30-128ff54dc7af"
+storage_version_token = "1792848901827776"
+content_type = "text/markdown"
