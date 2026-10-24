@@ -2,3 +2,4 @@
 - [AlphaCollective embed palette](alpha-embed-palette.md) — Use #111111 embed borders globally; reserve gold #D4AF37 accents and white/grey text roles for the leaderboard.
 - [Alpha$ auction settlement](alpha-auction-settlement.md) — Winning bids use the configured burn rate (default 40%); burn rounds down to whole Alpha$ and the remainder goes to Treasury.
 - [Alpha$ raid policy](alpha-raid-policy.md) — Mint only staff-approved rewards within each raid’s pool cap; direct X links require manual verification unless X API is connected.
+- [Hosting handoff](alpha-hosting-handoff.md) — Development holds real economy data; first publishing needs a frozen full-data copy and exclusive Discord gateway ownership.

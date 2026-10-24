@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "AlphaCollective"
+description = "Minimal operational page for the AlphaCollective Discord bot and its always-on hosting."
+version = "1.0.0"
+id = "artifacts/alpha-status"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 24151
+
+[services.development]
+run = "pnpm --filter @workspace/alpha-status run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/alpha-status", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/alpha-status/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "24151"
+BASE_PATH = "/"

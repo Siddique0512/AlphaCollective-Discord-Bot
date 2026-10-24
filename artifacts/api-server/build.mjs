@@ -118,6 +118,21 @@ globalThis.__dirname = __bannerPath.dirname(globalThis.__filename);
     `,
     },
   });
+
+  // Production bot bundle: no tsx loader, watchers, schema pushes, or seed/reset
+  // scripts in the deployment run command. Keep runtime deps beside scripts.
+  await esbuild({
+    entryPoints: [path.resolve(artifactDir, "../../scripts/src/alpha-bot.ts")],
+    outfile: path.resolve(artifactDir, "../../scripts/dist/alpha-bot.mjs"),
+    platform: "node",
+    bundle: true,
+    format: "esm",
+    sourcemap: "linked",
+    external: ["discord.js", "pino", "pg-native"],
+    banner: {
+      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    },
+  });
 }
 
 buildAll().catch((err) => {

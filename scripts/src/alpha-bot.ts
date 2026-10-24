@@ -54,6 +54,7 @@ import {
 import { raidButtonPrefix } from "./raid-view";
 
 import { createBotLogger } from "./bot-logging";
+import { acquireBotInstanceLock } from "./bot-instance-lock";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -75,6 +76,7 @@ const client = new Client({
 });
 let stopAuctionMaintenance: (() => void) | undefined;
 let stopRaidMaintenance: (() => void) | undefined;
+let releaseInstanceLock: (() => void) | undefined;
 
 function dispatchInteraction(
   interaction: Interaction,
@@ -445,6 +447,15 @@ async function leaderboardMessage(ownerId: string, requestedPage: number) {
 }
 
 async function main() {
+  releaseInstanceLock = await acquireBotInstanceLock(
+    await pool.connect(),
+    clientId,
+    () => {
+      logger.fatal("Bot instance lock connection lost; stopping to prevent duplicate processing.");
+      // Fail closed immediately: the database may grant the lock to a new process.
+      process.exit(1);
+    },
+  );
   const ready = new Promise<void>((resolve) => {
     client.once(Events.ClientReady, () => resolve());
   });
@@ -662,6 +673,7 @@ async function main() {
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
   logger.info({ guildId }, "AlphaCollective bot is ready.");
+  process.send?.({ type: "alpha-bot-ready" });
 }
 
 let shutdownPromise: Promise<void> | undefined;
@@ -671,6 +683,7 @@ function shutdown(signal: string): Promise<void> {
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
     await client.destroy();
+    releaseInstanceLock?.();
     await pool.end();
   })();
   return shutdownPromise;
@@ -683,7 +696,10 @@ process.once("SIGTERM", () => {
   void shutdown("SIGTERM").catch((err: unknown) => logger.error({ err }, "Bot shutdown failed."));
 });
 
-void main().catch(async (error: unknown) => {
+if (process.env.ALPHA_BOT_ENABLED === "false") {
+  logger.info("Development gateway is disabled. Production owns the Discord bot.");
+  await pool.end();
+} else void main().catch(async (error: unknown) => {
   logger.fatal(
     { err: error, guildId },
     "AlphaCollective bot failed to start. Check the token, database, and Server Members intent.",
