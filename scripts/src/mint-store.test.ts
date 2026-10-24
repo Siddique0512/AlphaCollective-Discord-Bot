@@ -14,6 +14,7 @@ test("PostgreSQL alert claims and cursors persist across store instances without
       "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"));
     const first = new PostgresMintStore(connection, "test-guild");
     const second = new PostgresMintStore(connection, "test-guild");
+    await first.initialize(); // Read-only schema validation, no runtime DDL.
     assert.deepEqual(await first.cursor(1000), { after: 1000, before: undefined, next: undefined });
     await first.save({ after: 1000, before: 1100, next: "durable-page" });
     assert.deepEqual(await second.cursor(9999), { after: 1000, before: 1100, next: "durable-page" });

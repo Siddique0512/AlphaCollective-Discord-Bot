@@ -84,10 +84,12 @@ Discord members' notification preferences may still suppress push notifications.
 
 Existing `alpha_mint_alert_state` and `alpha_mint_alerts` records remain intact.
 Two additional tables, `alpha_mint_delivery_history` (append-only attempts) and
-`alpha_mint_send_cooldown` (per-server send schedule), are created only when the
-enabled gateway initializes the updated worker. No economy tables are altered,
-seeded, reset or deleted. Include all four alert tables in future backups. The
-production change takes effect only on an approved republish.
+`alpha_mint_send_cooldown` (per-server send schedule), form the delivery history.
+These tables are managed in development and promoted by Publish, not created or
+altered during production startup. Missing tables fail closed for this optional
+worker. No economy tables are altered, seeded, reset or deleted. Include all four
+alert tables and the two quality tables in future backups. The production change
+takes effect only on an approved republish.
 
 Every successful alert blocks the same collection for **24 hours**, including
 different contracts/networks sharing the same OpenSea collection slug. Contract
@@ -139,3 +141,88 @@ and retry at the next interval. Request failures are logged without secrets.
 
 Tests use mocked APIs/Discord sends and transaction-rolled-back, session-local
 PostgreSQL temporary tables. No test awards, balance changes or economy resets.
+
+## Mandatory quality gate
+
+Every candidate now goes through `QualityMintProvider` before a send slot can be
+claimed. The send function independently requires a passing assessment less than
+five minutes old. No missing or failed check may be overridden by a high score.
+Missing essential evidence results in **Manual review required**; confirmed
+critical findings and failed mandatory thresholds result in **Rejected**.
+Neither status posts a public message or pings the role. Manual review is a
+hold, not a hidden approval path. These commands cannot bypass it.
+
+| Check | Maximum points | Mandatory |
+| --- | ---: | --- |
+| Contract security, rug/scam/impersonator/permission warnings | 25 | Yes |
+| Independently matched contract, official mint and social identity | 20 | Yes |
+| Genuine recent trading and anti-wash screening | 20 | Yes |
+| Collection age, holder distribution and wallet clustering | 15 | Yes |
+| Independently verified executable liquidity | 10 | Yes |
+| Verified wallet track record | 10 | No; unknown earns zero |
+
+Each component awards its full weight only for a verified pass, otherwise zero.
+The sum is the score out of 100, not a probability of safety or future profits.
+Default minimum score: **50**. Mandatory evidence gates still apply even at a
+lower configured score. All essential passes with unknown optional wallet history
+score 90; a minimum above 90 then requires adequate wallet history as well.
+
+Default collection criteria: age at least 24 hours, at least 25 holders, largest
+holder at most 20%, top ten at most 60%, no detected suspicious clusters. Evidence
+must be from the exact chain/contract, no more than 60 minutes old, with a
+traceable HTTPS source. Provider omissions, contradictory identities, unsupported
+networks, stale results and provider failures are never converted into clearance.
+
+### Available providers and deliberate limitations
+
+- OpenSea supplies observed mints, collection metadata, active offer status and
+  aggregate recent activity. These are **not** proof of genuine non-wash volume,
+  executable liquidity or rug-free status.
+- The read-only public GoPlus NFT security API is connected for Ethereum. A
+  live read-only response was inspected during implementation; it includes
+  malicious-contract and privileged-permission findings, but omits some required
+  checks and can return unknown values (`null` or `-1`).
+- No Ethereum findings are reused on Robinhood or Ink: NFT security coverage for
+  those networks has not been established. They remain eligible for discovery but
+  require manual review when coverage is missing.
+- There is currently **no connected complete rug/scam registry, verified
+  anti-wash/ownership-clustering analysis, or executable-order simulation feed**.
+  Wallet success/profit/scam-interaction analytics also remain unavailable.
+  Adapters must be added against documented, reliable provider coverage before
+  those essential findings can clear.
+
+**Consequently, with the currently connected sources, otherwise active projects
+will be held for manual review rather than automatically alerted.** This is the
+requested fail-closed policy, not evidence that every inspected project is unsafe.
+Do not fabricate evidence, lower the threshold to bypass holds, or treat a pasted
+URL, missing API field, trust-list absence or an administrator's opinion as an
+automated security clearance. No claim of being “100% scam-free” is made.
+
+### Administrator commands and audit history
+
+The additive `/mintquality` command has these subcommands:
+
+- `settings`: privately show the current thresholds.
+- `configure`: change minimum score, minimum age/holders, maximum single/top-ten
+  holder share, or maximum evidence age. Settings persist across restarts.
+- `review`: privately show recent decisions and reasons. Complete evidence,
+  component scores and observations are retained in the audit table.
+
+Only Discord **Administrator** permission in the configured server is accepted,
+with a server-side check as well as default command visibility. Manage Server or
+raid-moderation permission alone does not grant access.
+
+`alpha_mint_quality_config` stores per-server settings;
+`alpha_mint_quality_audit` records candidate decisions and configuration edits
+with actor, reason codes, scores, evidence provenance and timestamps. An audit
+write failure prevents an alert. Settings changes and their audit rows are
+atomic. There is no allowlist/approve/bypass command.
+
+New quality tables have been added in development, not production. The normal
+whole-schema Drizzle push currently detects unrelated Treasury key drift; a
+table-filtered push also incorrectly proposes unrelated sequence removals.
+Those operations were not forced. PostgreSQL rejected the dependent-sequence
+drop, and all nine economy sequences remain present. Do not use `--force` or
+`CASCADE` to get past this. Review any Publish schema diff; stop if it proposes
+deleting/changing existing economy tables, keys or sequences. Do not copy
+development data over production.

@@ -1,4 +1,5 @@
 import { mintActivityPolicy, type MintActivityPolicy, type WalletHistory } from "./mint-policy";
+import type { QualityResult } from "./mint-quality";
 
 // OpenSea REST v2 only. Remote metadata is never fetched as an arbitrary URL.
 export const mintNetworks = ["ethereum", "robinhood", "ink"] as const;
@@ -53,6 +54,7 @@ export interface MintAlert {
   activity?: { window: string; sales: number; volume: number; symbol: string };
   walletHistory?: Record<string, WalletHistory>;
   deliveryId?: string;
+  quality?: QualityResult;
 }
 export class OpenSeaError extends Error {
   constructor(public readonly status: number) { super(`OpenSea HTTP ${status}`); }
@@ -93,11 +95,15 @@ export class OpenSeaMintProvider {
       .filter((event): event is MintEvent => !!event), next: text(result.next) };
   }
 
-  async enrich(events: MintEvent[], signal?: AbortSignal): Promise<MintAlert | undefined> {
+  async enrich(events: MintEvent[], signal?: AbortSignal,
+    onReject: (reason: string) => void = () => {}): Promise<MintAlert | undefined> {
     const event = events[0];
     if (!event) return;
+    const reject = (reason: string) => { onReject(reason); return undefined; };
     if (this.policy.blockedCollections.has(event.slug.toLowerCase()) ||
-        this.policy.blockedCollections.has(`${event.chain}:${event.contract}`.toLowerCase())) return;
+        this.policy.blockedCollections.has(`${event.chain}:${event.contract}`.toLowerCase())) {
+      return reject("BLOCKLIST_MATCH: Collection is explicitly excluded.");
+    }
     const slug = encodeURIComponent(event.slug);
     const collection = await this.get(`/collections/${slug}`, signal);
     if (collection.is_disabled !== false || collection.is_nsfw !== false ||
@@ -106,32 +112,36 @@ export class OpenSeaMintProvider {
           const item = object(value);
           return item.chain === event.chain &&
             text(item.address)?.toLowerCase() === event.contract;
-        })) return;
+        })) return reject("COLLECTION_IDENTITY_OR_FLAGS_FAILED: Disabled, unknown, NSFW or contract/chain mismatch.");
     const openseaUrl = httpsUrl(collection.opensea_url, "opensea.io");
     const name = text(collection.name);
-    if (!openseaUrl || !name) return;
+    if (!openseaUrl || !name) return reject("COLLECTION_METADATA_INVALID: Trusted OpenSea URL or name missing.");
     // OpenSea's positive disabled flag is mandatory above. Honor additional
     // explicit warnings if present, but never infer "rug free" from their absence.
-    if (collection.is_suspicious === true || collection.is_rugged === true) return;
+    if (collection.is_suspicious === true || collection.is_rugged === true) {
+      return reject("COLLECTION_CRITICAL_FLAG: Upstream reported suspicious/rugged collection.");
+    }
     // Recent interval statistics are required, not optional enrichment. Lifetime
     // volume, a floor price, and offers alone cannot establish recent trading.
     let statsResponse: RecordValue;
     try {
       statsResponse = await this.get(`/collections/${slug}/stats`, signal);
     } catch (error) {
-      if (error instanceof OpenSeaError && error.status === 404) return;
+      if (error instanceof OpenSeaError && error.status === 404) return reject("RECENT_STATS_UNAVAILABLE");
       throw error;
     }
     const intervals = list(statsResponse.intervals).map(object)
       .filter(item => item.interval === this.policy.window);
-    if (intervals.length !== 1) return;
+    if (intervals.length !== 1) return reject("RECENT_STATS_INTERVAL_MISSING_OR_CONTRADICTORY");
     const recent = intervals[0]!;
     const symbol = text(recent.volume_symbol)?.toUpperCase();
     const threshold = symbol ? this.policy.minVolume[symbol] : undefined;
     if (typeof recent.sales !== "number" || !Number.isSafeInteger(recent.sales) ||
         recent.sales < this.policy.minSales ||
         typeof recent.volume !== "number" || !Number.isFinite(recent.volume) ||
-        !symbol || threshold === undefined || recent.volume < threshold) return;
+        !symbol || threshold === undefined || recent.volume < threshold) {
+      return reject("RECENT_ACTIVITY_BELOW_THRESHOLD_OR_UNRELIABLE: Volume, sales or currency validation failed.");
+    }
 
     // Count unique, currently active EVM offers on this network. Fail closed if
     // OpenSea omits the status, identity, expiry, or remaining quantity.
@@ -159,7 +169,7 @@ export class OpenSeaMintProvider {
       next = text(result.next);
       if (hashes.size >= this.policy.minOffers || !next) break;
     }
-    if (hashes.size < this.policy.minOffers) return;
+    if (hashes.size < this.policy.minOffers) return reject("INSUFFICIENT_ACTIVE_OFFERS");
     const alert: MintAlert = { chain: event.chain, slug: event.slug,
       contract: event.contract, name, timestamp: Math.max(...events.map(e => e.timestamp)),
       wallets: [...new Set(events.map(e => e.wallet))], observedMints: events.length,

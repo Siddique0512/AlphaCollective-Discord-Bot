@@ -14,9 +14,20 @@ verifiable, otherwise display “Insufficient wallet history”. Exclude known r
 and inactive projects, and skip alerts when reliable recent activity data is
 unavailable.
 
+The user requires fail-closed quality filtering: default minimum score 50/100,
+no critical risk flags, and all mandatory safety checks passed before any public
+alert. Essential missing or contradictory evidence must reject or require manual
+review, never imply safety. Prefer fewer high-confidence alerts. Configuration
+commands must be administrator-only; never describe results as 100% scam-free.
+
 **Why:** The user specified these exclusions and pacing rules to reduce spam and
 avoid low-activity, misleading or non-tradable alerts. Offer counts alone are not
 evidence a collection is safe.
+
+**How to apply the quality rule:** Do not relax evidence gates just because
+current data providers cannot cover all three networks. Clearly disclose when
+that means no automatic alerts can pass. Manual review is a hold, not permission
+to bypass essential checks.
 
 **How to apply:** Preserve these exclusions when changing detection providers or
 eligibility rules. Never describe passing the offer threshold as scam screening

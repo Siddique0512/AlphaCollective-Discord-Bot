@@ -6,6 +6,9 @@ import { mintChannelId, mintRoleId, mintNetworks, OpenSeaError, OpenSeaMintProvi
   type MintAlert, type MintEvent } from "./mint-provider";
 import { PostgresMintStore, type MintStore } from "./mint-store";
 import { buildMintAlert } from "./mint-view";
+import { requireQualityPass } from "./mint-quality";
+import { GoPlusNftRiskSource, QualityMintProvider } from "./mint-quality-provider";
+import { MintQualityStore } from "./mint-quality-store";
 
 interface Provider {
   events(after: number, before: number, next?: string, signal?: AbortSignal):
@@ -101,8 +104,8 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
     logger.info("Mint alerts disabled or OPENSEA_API_KEY not configured.");
     return async () => {};
   }
-  const provider = new OpenSeaMintProvider(key);
-  const supported = await provider.supportedNetworks();
+  const opensea = new OpenSeaMintProvider(key);
+  const supported = await opensea.supportedNetworks();
   const missing = mintNetworks.filter(chain => !supported.includes(chain));
   if (missing.length) throw new Error(`OpenSea mint network support missing: ${missing.join(", ")}`);
   const destination = async () => {
@@ -124,7 +127,11 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
   await destination();
   const store = new PostgresMintStore(pool, guildId);
   await store.initialize();
+  const quality = new MintQualityStore(pool, guildId);
+  await quality.policy(); // Missing schema/invalid configuration disables alerts, not other commands.
+  const provider = new QualityMintProvider(opensea, new GoPlusNftRiskSource(), quality);
   const send = async (alert: MintAlert) => {
+    requireQualityPass(alert);
     const channel = await destination();
     const nonce = createHash("sha256").update(`${guildId}:${alert.deliveryId}`)
       .digest("hex").slice(0, 24);

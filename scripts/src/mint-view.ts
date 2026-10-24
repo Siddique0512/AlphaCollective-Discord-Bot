@@ -45,6 +45,10 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
   if (alert.activity) embed.addFields({ name: "Recent trading activity",
     value: `${alert.activity.window === "one_hour" ? "1h" : "24h"} · ${alert.activity.sales} sales · ${alert.activity.volume} ${escapeMarkdown(alert.activity.symbol)}` });
   if (alert.logoUrl) embed.setThumbnail(alert.logoUrl);
+  if (alert.quality) embed.addFields({ name: "Quality checks",
+    value: `**${alert.quality.score}/100 · ${alert.quality.label}**\n` +
+      alert.quality.components.map(item => `${item.check}: ${item.points}/${item.maximum}`).join(" · ") +
+      "\nAutomated screening only; not a guarantee against scams." });
   if (alert.tier) embed.addFields({ name: "Mint stage / tier", value: escapeMarkdown(alert.tier).slice(0, 200), inline: true });
   if (alert.floor) embed.addFields({ name: "Floor price", value: escapeMarkdown(alert.floor), inline: true });
   if (alert.progress) embed.addFields({ name: "Mint progress", value: alert.progress, inline: true });

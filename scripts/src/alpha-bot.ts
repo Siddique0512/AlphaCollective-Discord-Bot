@@ -57,6 +57,7 @@ import { createBotLogger } from "./bot-logging";
 import { acquireBotInstanceLock } from "./bot-instance-lock";
 import { inspectProductionDatabase } from "./production-preflight";
 import { startMintAlerts } from "./mint-worker";
+import { handleMintQualityCommand, registerMintQualityCommand } from "./mint-quality-discord";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -488,6 +489,10 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
+    if (interaction.isChatInputCommand() && interaction.commandName === "mintquality") {
+      dispatchInteraction(interaction, () => handleMintQualityCommand(interaction, guildId));
+      return;
+    }
     if (
       interaction.isChatInputCommand() &&
       interaction.commandName === "raid"
@@ -680,6 +685,11 @@ async function main() {
   logger.info({ guildId }, "Registered the /auction command.");
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
+  try {
+    await registerMintQualityCommand(token, clientId, guildId);
+  } catch {
+    logger.error("Could not register optional /mintquality command; existing commands remain available.");
+  }
   await seedGuildBalances();
   if (!getConfiguredBotOwnerId()) {
     logger.warn(

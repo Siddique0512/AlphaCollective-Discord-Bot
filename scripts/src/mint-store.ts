@@ -56,7 +56,17 @@ export class PostgresMintStore implements MintStore {
   constructor(private readonly sql: Pick<typeof pool, "query">,
     private readonly guildId: string) {}
   private get source() { return `opensea:${this.guildId}`; }
-  async initialize() { await this.sql.query(mintSchema); }
+  async initialize() {
+    // Schema belongs to the development + Publish workflow, never startup DDL.
+    // Missing tables disable only this optional worker and cannot reset data.
+    await this.sql.query(`SELECT source,after_timestamp,before_timestamp,next_cursor
+      FROM alpha_mint_alert_state LIMIT 0;
+      SELECT guild_id,chain,contract,collection_slug,status,payload,message_id,created_at,sent_at
+      FROM alpha_mint_alerts LIMIT 0;
+      SELECT delivery_id,guild_id,chain,contract,collection_slug,status,payload,message_id,created_at,sent_at
+      FROM alpha_mint_delivery_history LIMIT 0;
+      SELECT guild_id,next_alert_at,delay_seconds,delivery_id FROM alpha_mint_send_cooldown LIMIT 0;`);
+  }
   async cursor(now: number): Promise<MintCursor> {
     // First launch starts "now", never floods Discord with historical mints.
     await this.sql.query(`INSERT INTO alpha_mint_alert_state(source, after_timestamp)
