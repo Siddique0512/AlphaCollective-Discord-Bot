@@ -131,8 +131,8 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
   await quality.policy(); // Missing schema/invalid configuration disables alerts, not other commands.
   const provider = new QualityMintProvider(opensea, new GoPlusNftRiskSource(), quality);
   const send = async (alert: MintAlert) => {
-    requireQualityPass(alert);
     const channel = await destination();
+    requireQualityPass(alert);
     const nonce = createHash("sha256").update(`${guildId}:${alert.deliveryId}`)
       .digest("hex").slice(0, 24);
     const message = await channel.send({ ...buildMintAlert(alert), nonce, enforceNonce: true });

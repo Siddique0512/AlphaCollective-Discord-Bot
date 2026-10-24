@@ -154,6 +154,7 @@ hold, not a hidden approval path. These commands cannot bypass it.
 
 | Check | Maximum points | Mandatory |
 | --- | ---: | --- |
+| Verified mint start no more than 48 hours ago | 0 (hard gate) | Yes |
 | Contract security, rug/scam/impersonator/permission warnings | 25 | Yes |
 | Independently matched contract, official mint and social identity | 20 | Yes |
 | Genuine recent trading and anti-wash screening | 20 | Yes |
@@ -163,8 +164,10 @@ hold, not a hidden approval path. These commands cannot bypass it.
 
 Each component awards its full weight only for a verified pass, otherwise zero.
 The sum is the score out of 100, not a probability of safety or future profits.
-Default minimum score: **50**. Mandatory evidence gates still apply even at a
-lower configured score. All essential passes with unknown optional wallet history
+Default and lowest effective minimum score: **65**. Existing stored/environment
+thresholds below 65 are treated as 65 at runtime without rewriting their records.
+Stricter configured scores remain effective. Mandatory evidence gates still apply
+regardless of score. All essential passes with unknown optional wallet history
 score 90; a minimum above 90 then requires adequate wallet history as well.
 
 Default collection criteria: age at least 24 hours, at least 25 holders, largest
@@ -172,6 +175,30 @@ holder at most 20%, top ten at most 60%, no detected suspicious clusters. Eviden
 must be from the exact chain/contract, no more than 60 minutes old, with a
 traceable HTTPS source. Provider omissions, contradictory identities, unsupported
 networks, stale results and provider failures are never converted into clearance.
+
+### Verified mint age: hard 48-hour maximum
+
+Mint age is measured in elapsed milliseconds against current UTC time:
+`0 <= now - verified_mint_start <= 48 hours`. Exactly 48 hours passes; any older
+start fails. At October 24, 17:00 UTC, October 22, 17:00 UTC is the inclusive
+cutoff. A high quality score cannot bypass this rule.
+
+For supported OpenSea drops, use the earliest `start_time` across the **complete**
+`stages` array returned by `/api/v2/drops/{slug}` (including presales). The API
+does not sort stages chronologically. Verify chain, contract, collection slug,
+currently-live stage identity and stage start/end consistency. Explicit ISO 8601
+timezones are required and normalized to UTC. Store the verified start and source
+provenance in the existing assessment/delivery payloads; no schema change is needed.
+
+Never substitute collection creation, contract deployment, a recently observed
+mint, the current public stage alone, bot startup, or first detection time.
+Missing, invalid, contradictory, unsupported or stale schedules require manual
+review and cannot auto-alert. The final send guard rechecks age after destination
+lookup, so a project that crosses 48 hours during processing is blocked.
+
+This relies on the provider's complete drop schedule. If it cannot establish the
+project's actual initial mint start reliably, the candidate stays held; no
+heuristic timestamp is invented.
 
 ### Available providers and deliberate limitations
 

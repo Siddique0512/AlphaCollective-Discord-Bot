@@ -1,5 +1,6 @@
 import { mintActivityPolicy, type MintActivityPolicy, type WalletHistory } from "./mint-policy";
 import type { QualityResult } from "./mint-quality";
+import { openSeaMintStart, type MintStartEvidence } from "./mint-age";
 
 // OpenSea REST v2 only. Remote metadata is never fetched as an arbitrary URL.
 export const mintNetworks = ["ethereum", "robinhood", "ink"] as const;
@@ -55,6 +56,7 @@ export interface MintAlert {
   walletHistory?: Record<string, WalletHistory>;
   deliveryId?: string;
   quality?: QualityResult;
+  mintStart?: MintStartEvidence;
 }
 export class OpenSeaError extends Error {
   constructor(public readonly status: number) { super(`OpenSea HTTP ${status}`); }
@@ -188,6 +190,7 @@ export class OpenSeaMintProvider {
     }
     try {
       const drop = await this.get(`/drops/${slug}`, signal);
+      alert.mintStart = openSeaMintStart(drop, event);
       if (drop.chain === event.chain &&
           text(drop.contract_address)?.toLowerCase() === event.contract &&
           drop.collection_slug === event.slug && drop.is_minting === true) {

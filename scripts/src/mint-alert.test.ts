@@ -113,6 +113,21 @@ test("verified live drop supplies the mint button, real tier and bounded progres
   assert.equal(result?.progress, "25 / 100 (25%)");
   assert.ok(result?.mintUrl);
 });
+test("OpenSea enrichment attaches the full-schedule mint start with source provenance", async () => {
+  const now = Date.now();
+  const stages = [
+    { uuid: "public", start_time: new Date(now - 3600_000).toISOString(),
+      end_time: new Date(now + 3600_000).toISOString() },
+    { uuid: "presale", start_time: new Date(now - 24 * 3600_000).toISOString(),
+      end_time: new Date(now - 2 * 3600_000).toISOString() },
+  ];
+  const result = await providerFixture({ drop: { chain: "ink", contract_address: contract,
+    collection_slug: "example", is_minting: true, stages, active_stage: stages[0] } }).provider.enrich([event]);
+  assert.equal(result?.mintStart?.startedAtUtc, stages[1]?.start_time);
+  assert.equal(result?.mintStart?.source, "https://api.opensea.io/api/v2/drops/example");
+  assert.equal(result?.mintStart?.chain, "ink");
+  assert.equal(result?.mintStart?.contract, contract);
+});
 test("non-live drops and missing floor symbols never produce fabricated mint links or floors", async () => {
   const result = await providerFixture({ stats: { ...activeStats, total: { floor_price: 0.5 } },
     drop: { is_minting: false, opensea_url: "https://opensea.io" } }).provider.enrich([event]);

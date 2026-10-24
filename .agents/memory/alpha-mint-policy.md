@@ -14,11 +14,16 @@ verifiable, otherwise display “Insufficient wallet history”. Exclude known r
 and inactive projects, and skip alerts when reliable recent activity data is
 unavailable.
 
-The user requires fail-closed quality filtering: default minimum score 50/100,
-no critical risk flags, and all mandatory safety checks passed before any public
+The user requires fail-closed quality filtering: no critical risk flags and all
+mandatory safety checks passed before any public
 alert. Essential missing or contradictory evidence must reject or require manual
 review, never imply safety. Prefer fewer high-confidence alerts. Configuration
 commands must be administrator-only; never describe results as 100% scam-free.
+
+Mint alerts must use the actual verified initial mint start in UTC and reject
+mints older than 48 hours (exactly 48 hours passes). Never substitute collection
+creation, first detection or a newly opened public stage; unknown starts must
+not trigger automatic alerts.
 
 **Why:** The user specified these exclusions and pacing rules to reduce spam and
 avoid low-activity, misleading or non-tradable alerts. Offer counts alone are not

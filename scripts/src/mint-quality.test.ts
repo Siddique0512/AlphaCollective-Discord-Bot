@@ -17,6 +17,9 @@ const alert: MintAlert = {
   activity: { window: "one_day", sales: 10, volume: 1, symbol: "ETH" },
   openseaUrl: "https://opensea.io/collection/fixture",
   mintUrl: "https://opensea.io/collection/fixture/overview", twitterUrl: "https://x.com/fixture",
+  mintStart: { startedAtUtc: new Date(now * 1000 - 3600_000).toISOString(),
+    verifiedAtMs: now * 1000, chain: "ethereum", contract, slug: "fixture",
+    method: "opensea-complete-drop-stages", source: "https://api.opensea.io/api/v2/drops/fixture" },
 };
 const event: MintEvent = { chain: alert.chain, contract, slug: alert.slug,
   timestamp: now, wallet: `0x${"b".repeat(40)}`, identifier: "1" };
@@ -37,7 +40,7 @@ function evidence(): QualityEvidence {
 test("transparent component weights sum to 100 and fully verified evidence passes", () => {
   const result = evaluateMintQuality(alert, evidence(), undefined, now);
   assert.equal(result.score, 100);
-  assert.equal(result.threshold, 50);
+  assert.equal(result.threshold, 65);
   assert.equal(result.label, "Passed automated checks");
   assert.equal(result.status, "passed");
   assert.equal(result.components.reduce((sum, c) => sum + c.maximum, 0), 100);
@@ -122,7 +125,7 @@ test("invalid scoring thresholds are rejected and cannot disable mandatory check
 });
 
 function wrapperFixture(options: { riskFail?: boolean; marketFail?: boolean; auditFail?: boolean;
-  missing?: boolean; changePolicy?: boolean } = {}) {
+  missing?: boolean; changePolicy?: boolean; missingMintStart?: boolean; mintAgeHours?: number } = {}) {
   const audits: unknown[] = [];
   let reads = 0;
   const repository: QualityRepository = {
@@ -131,7 +134,12 @@ function wrapperFixture(options: { riskFail?: boolean; marketFail?: boolean; aud
   };
   return { audits, provider: new QualityMintProvider({
     async events() { return { events: [event], next: undefined }; },
-    async enrich() { if (options.marketFail) throw new Error("upstream unavailable"); return alert; },
+    async enrich() {
+      if (options.marketFail) throw new Error("upstream unavailable");
+      return { ...alert, mintStart: options.missingMintStart ? undefined :
+        options.mintAgeHours !== undefined ? { ...alert.mintStart!,
+          startedAtUtc: new Date(Date.now() - options.mintAgeHours * 3600_000).toISOString() } : alert.mintStart };
+    },
   }, { async inspect() {
     if (options.riskFail) throw new Error("security unavailable");
     return { evidence: options.missing ? {} : evidence(), observations: [] };
@@ -142,6 +150,14 @@ test("real production wrapper returns only audited passing candidates", async ()
   const result = await fixture.provider.enrich([event]);
   assert.equal(result?.quality?.status, "passed");
   assert.equal(fixture.audits.length, 1);
+});
+test("unknown and over-48-hour mint starts are audited but never returned for publication", async () => {
+  for (const options of [{ missingMintStart: true }, { mintAgeHours: 48 + 1 / 60 }]) {
+    const fixture = wrapperFixture(options);
+    assert.equal(await fixture.provider.enrich([event]), undefined);
+    const log = JSON.stringify(fixture.audits);
+    assert.ok(log.includes(options.missingMintStart ? "MINT_START_UNVERIFIED" : "MINT_TOO_OLD"));
+  }
 });
 test("missing analytics, security/market failures, audit failures and in-flight configuration changes never publish", async () => {
   for (const options of [{ missing: true }, { riskFail: true }, { marketFail: true }, { changePolicy: true }]) {

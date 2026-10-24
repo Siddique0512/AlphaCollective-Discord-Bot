@@ -47,7 +47,9 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
   if (alert.logoUrl) embed.setThumbnail(alert.logoUrl);
   if (alert.quality) embed.addFields({ name: "Quality checks",
     value: `**${alert.quality.score}/100 · ${alert.quality.label}**\n` +
-      alert.quality.components.map(item => `${item.check}: ${item.points}/${item.maximum}`).join(" · ") +
+      alert.quality.components.map(item => item.maximum === 0 ?
+        `${item.check}: ${item.status === "pass" ? "Passed" : "Not passed"}` :
+        `${item.check}: ${item.points}/${item.maximum}`).join(" · ") +
       "\nAutomated screening only; not a guarantee against scams." });
   if (alert.tier) embed.addFields({ name: "Mint stage / tier", value: escapeMarkdown(alert.tier).slice(0, 200), inline: true });
   if (alert.floor) embed.addFields({ name: "Floor price", value: escapeMarkdown(alert.floor), inline: true });

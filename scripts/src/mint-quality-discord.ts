@@ -11,7 +11,7 @@ export function mintQualityCommand() {
     .addSubcommand(sub => sub.setName("settings").setDescription("Show the active safety thresholds."))
     .addSubcommand(sub => sub.setName("review").setDescription("View recent rejections and manual-review reasons."))
     .addSubcommand(sub => sub.setName("configure").setDescription("Change quality thresholds; mandatory checks cannot be bypassed.")
-      .addIntegerOption(o => o.setName("minimum_score").setDescription("Minimum quality score, default 50/100.").setMinValue(1).setMaxValue(100))
+      .addIntegerOption(o => o.setName("minimum_score").setDescription("Minimum quality score, at least 65/100.").setMinValue(65).setMaxValue(100))
       .addIntegerOption(o => o.setName("minimum_age_hours").setDescription("Minimum collection age in hours.").setMinValue(1).setMaxValue(8760))
       .addIntegerOption(o => o.setName("minimum_holders").setDescription("Minimum distinct holders.").setMinValue(2).setMaxValue(1_000_000))
       .addNumberOption(o => o.setName("maximum_top_holder_pct").setDescription("Maximum single-wallet share (%).").setMinValue(0.01).setMaxValue(100))

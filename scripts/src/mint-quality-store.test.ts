@@ -28,7 +28,16 @@ test("quality policy and audits persist per guild without touching real records"
     assert.equal((await restarted.policy()).minHolders, 100);
     assert.equal((await restarted.policy()).minScore, 75);
     assert.deepEqual(await new MintQualityStore(sql, "other-guild").recent(), []);
-    assert.equal((await new MintQualityStore(sql, "other-guild").policy()).minScore, 50);
+    assert.equal((await new MintQualityStore(sql, "other-guild").policy()).minScore, 65);
+    // A legacy policy is read at the new floor without rewriting stored data.
+    await sql.query(`INSERT INTO pg_temp.alpha_mint_quality_config(guild_id,policy,updated_by)
+      VALUES ('legacy-guild',$1,'legacy-admin')`, [JSON.stringify({ ...defaultQualityPolicy, minScore: 50 })]);
+    const legacy = new MintQualityStore(sql, "legacy-guild");
+    assert.equal((await legacy.policy()).minScore, 65);
+    assert.equal((await sql.query(`SELECT policy->>'minScore' AS score FROM pg_temp.alpha_mint_quality_config
+      WHERE guild_id='legacy-guild'`)).rows[0].score, "50");
+    await assert.rejects(legacy.configure({ minScore: 64 }, "admin"));
+    assert.equal((await legacy.configure({ minHolders: 30 }, "admin")).minScore, 65);
     await assert.rejects(first.configure({ minScore: 0 }, "admin"));
     await assert.rejects(first.configure({}, "admin"));
     const alert: MintAlert = { chain: "ink", contract: `0x${"a".repeat(40)}`, slug: "fixture",
@@ -41,7 +50,7 @@ test("quality policy and audits persist per guild without touching real records"
     const review = records.find(row => row.event_type === "evaluation");
     assert.equal(review?.collection_slug, "fixture");
     assert.ok(review?.reasons.includes("TEST_REASON"));
-    assert.equal((await sql.query("SELECT count(*)::int AS n FROM pg_temp.alpha_mint_quality_audit WHERE event_type='config'")).rows[0].n, 3);
+    assert.equal((await sql.query("SELECT count(*)::int AS n FROM pg_temp.alpha_mint_quality_audit WHERE event_type='config' AND guild_id='quality-test'")).rows[0].n, 3);
   } finally {
     await sql.query("ROLLBACK");
     sql.release();

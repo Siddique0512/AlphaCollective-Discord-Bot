@@ -1,18 +1,24 @@
 import { randomUUID } from "node:crypto";
 import type { pool } from "@workspace/db";
 import type { MintAlert } from "./mint-provider";
-import { defaultQualityPolicy, validateQualityPolicy,
+import { defaultQualityPolicy, minimumMintQualityScore, validateQualityPolicy,
   type QualityPolicy, type QualityResult, type QualityEvidence } from "./mint-quality";
 
 export class MintQualityStore {
   constructor(private readonly sql: Pick<typeof pool, "query">, private readonly guildId: string) {}
   async policy(): Promise<QualityPolicy> {
     const result = await this.sql.query(`SELECT policy FROM alpha_mint_quality_config WHERE guild_id=$1`, [this.guildId]);
-    return validateQualityPolicy(result.rows[0]?.policy ?? { ...defaultQualityPolicy,
+    const policy = validateQualityPolicy(result.rows[0]?.policy ?? { ...defaultQualityPolicy,
       minScore: Number(process.env.ALPHA_MINT_MIN_QUALITY_SCORE ?? defaultQualityPolicy.minScore) });
+    // Honor stricter settings, but apply the new 65 floor to legacy stored
+    // policies without rewriting existing configuration or production records.
+    return { ...policy, minScore: Math.max(minimumMintQualityScore, policy.minScore) };
   }
   async configure(patch: Partial<QualityPolicy>, actorId: string) {
     if (!Object.keys(patch).length) throw new Error("Choose at least one setting to update.");
+    if (patch.minScore !== undefined && patch.minScore < minimumMintQualityScore) {
+      throw new Error("Mint quality score cannot be configured below 65.");
+    }
     // Serialize edits in one SQL statement; policy patch merges with the latest
     // row, not a stale earlier read. Validation below plus DB checks fail closed.
     const current = await this.policy();
@@ -33,7 +39,8 @@ export class MintQualityStore {
       FROM configured RETURNING audit_id
     ) SELECT policy FROM configured WHERE EXISTS(SELECT 1 FROM logged)`,
     [this.guildId, JSON.stringify(current), JSON.stringify(patch), actorId, id]);
-    return validateQualityPolicy(result.rows[0].policy);
+    const saved = validateQualityPolicy(result.rows[0].policy);
+    return { ...saved, minScore: Math.max(minimumMintQualityScore, saved.minScore) };
   }
   async audit(alert: Pick<MintAlert, "chain" | "contract" | "slug">,
     result: QualityResult, evidence: QualityEvidence, observations: string[]) {
