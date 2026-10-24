@@ -45,5 +45,11 @@ timeoutMs = 120000
 DISCORD_CLIENT_ID = "1557041241730846830"
 DISCORD_GUILD_ID = "1505079950317715589"
 
+[userenv.development]
+ALPHA_BOT_ENABLED = "false"
+
+[userenv.production]
+ALPHA_PRODUCTION_GATEWAY_ENABLED = "false"
+
 [nix]
 channel = "stable-25_05"
