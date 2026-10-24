@@ -91,7 +91,7 @@ overrides:
   esbuild>@esbuild/win32-arm64: '-'
   esbuild>@esbuild/win32-ia32: '-'
   esbuild>@esbuild/win32-x64: '-'
-  fast-uri@^3: ^3.1.8
+  fast-uri@^3: ^3.1.9
   js-yaml: 4.3.2
   lightningcss>lightningcss-android-arm64: '-'
   lightningcss>lightningcss-darwin-arm64: '-'
@@ -130,3 +130,5 @@ overrides:
   rollup>@rollup/rollup-win32-x64-msvc: '-'
   source-map-js@^1: ^1.2.2
   body-parser: ^2.4.0
+  zod: ^4.6.6
+  undici@^7: ^7.30.1

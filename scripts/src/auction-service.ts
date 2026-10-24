@@ -95,7 +95,7 @@ export async function createAuction(input: CreateAuctionInput) {
     throw new AuctionError("Spots cannot be greater than 100.");
   }
   assertBurnPercentage(input.burnPercentage ?? 40);
-  if (input.endsAt.getTime() <= Date.now()) {
+  if (!Number.isFinite(input.endsAt.getTime()) || input.endsAt.getTime() <= Date.now()) {
     throw new AuctionError("Auction end time must be in the future.");
   }
   if (
@@ -212,7 +212,7 @@ async function addBalance(
   amount: number,
 ) {
   if (amount <= 0) return;
-  await tx
+  const [credited] = await tx
     .insert(alphaBalancesTable)
     .values({ guildId, userId, balance: amount })
     .onConflictDoUpdate({
@@ -221,7 +221,12 @@ async function addBalance(
         balance: sql`${alphaBalancesTable.balance} + ${amount}`,
         updatedAt: new Date(),
       },
-    });
+      setWhere: sql`${alphaBalancesTable.balance} <= ${2_147_483_647 - amount}`,
+    })
+    .returning({ balance: alphaBalancesTable.balance });
+  if (!credited) {
+    throw new AuctionError("The refund would exceed the member's supported balance limit. No auction changes were saved.");
+  }
 }
 
 export async function placeAuctionBid(
@@ -443,7 +448,7 @@ export async function editAuction(
         );
       }
     }
-    if (changes.endsAt && changes.endsAt.getTime() <= Date.now()) {
+    if (changes.endsAt && (!Number.isFinite(changes.endsAt.getTime()) || changes.endsAt.getTime() <= Date.now())) {
       throw new AuctionError("New end time must be in the future.");
     }
     if (changes.minBid !== undefined) assertWholePositive(changes.minBid, "Minimum bid");
@@ -530,7 +535,7 @@ export async function settleAuction(
     for (const [index, bid] of bids.entries()) {
       if (index < auction.spots) {
         const split = splitWinningBid(bid.amount, auction.burnPercentage);
-        await tx
+        const [treasury] = await tx
           .insert(alphaTreasuriesTable)
           .values({ guildId, balance: split.treasury })
           .onConflictDoUpdate({
@@ -539,7 +544,12 @@ export async function settleAuction(
               balance: sql`${alphaTreasuriesTable.balance} + ${split.treasury}`,
               updatedAt: settledAt,
             },
-          });
+            setWhere: sql`${alphaTreasuriesTable.balance} <= ${2_147_483_647 - split.treasury}`,
+          })
+          .returning({ balance: alphaTreasuriesTable.balance });
+        if (!treasury) {
+          throw new AuctionError("Treasury balance limit reached. Settlement was not applied.");
+        }
         await tx.insert(alphaTreasuryTransactionsTable).values({
           guildId,
           auctionId,

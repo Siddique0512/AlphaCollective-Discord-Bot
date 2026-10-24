@@ -3,6 +3,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -18,7 +19,6 @@ import {
   db,
   pool,
 } from "@workspace/db";
-import pino from "pino";
 import {
   buildLeaderboardMessage,
   leaderboardButtonPrefix,
@@ -53,7 +53,9 @@ import {
 } from "./raid-discord";
 import { raidButtonPrefix } from "./raid-view";
 
-const logger = pino({ level: process.env["LOG_LEVEL"] ?? "info" });
+import { createBotLogger } from "./bot-logging";
+
+const logger = createBotLogger();
 const insertBatchSize = 500;
 
 function requiredEnv(name: string): string {
@@ -86,7 +88,7 @@ function dispatchInteraction(
     if (!interaction.isRepliable()) return;
     const payload = {
       content: "That action could not be completed. Check its current status before retrying.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral as const,
     };
     try {
       if (interaction.deferred) {
@@ -245,6 +247,15 @@ async function reconcileEmbedCommands() {
     const existingEmbedTitle = commands.find(
       (item) => item.name === "embedtitle" && item.type === 1,
     );
+    for (const duplicate of commands.filter(
+      (item) =>
+        item.name === "embedtitle" &&
+        item.type === 1 &&
+        item.id !== existingEmbedTitle?.id,
+    )) {
+      await rest.delete(scope.commandRoute(duplicate.id));
+      logger.info({ scope: scope.name }, "Removed a duplicate server /embedtitle command.");
+    }
 
     if (existingEmbedTitle) {
       await rest.patch(scope.commandRoute(existingEmbedTitle.id), {
@@ -300,7 +311,7 @@ async function handleBalanceCommand(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "Alpha$ balances are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -349,7 +360,7 @@ async function handleEmbedTitleCommand(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "Embeds can only be sent in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -562,7 +573,7 @@ async function main() {
                   await commandInteraction.reply({
                     content:
                       "The Alpha$ leaderboard is only available in the configured server.",
-                    ephemeral: true,
+                    flags: MessageFlags.Ephemeral,
                   });
                   return;
                 }
@@ -599,7 +610,7 @@ async function main() {
         await buttonInteraction.reply({
           content:
             "The Alpha$ leaderboard is only available in the configured server.",
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
         return;
       }
@@ -610,7 +621,7 @@ async function main() {
       if (ownerId !== buttonInteraction.user.id) {
         await buttonInteraction.reply({
           content: "Only the person who opened this leaderboard can change pages.",
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
         return;
       }
@@ -619,7 +630,7 @@ async function main() {
       if (!Number.isInteger(requestedPage)) {
         await buttonInteraction.reply({
           content: "That leaderboard page is no longer valid. Run /leaderboard again.",
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
         return;
       }
@@ -653,19 +664,23 @@ async function main() {
   logger.info({ guildId }, "AlphaCollective bot is ready.");
 }
 
-async function shutdown(signal: string) {
-  logger.info({ signal }, "Stopping AlphaCollective bot.");
-  stopAuctionMaintenance?.();
-  stopRaidMaintenance?.();
-  client.destroy();
-  await pool.end();
+let shutdownPromise: Promise<void> | undefined;
+function shutdown(signal: string): Promise<void> {
+  shutdownPromise ??= (async () => {
+    logger.info({ signal }, "Stopping AlphaCollective bot.");
+    stopAuctionMaintenance?.();
+    stopRaidMaintenance?.();
+    await client.destroy();
+    await pool.end();
+  })();
+  return shutdownPromise;
 }
 
 process.once("SIGINT", () => {
-  void shutdown("SIGINT");
+  void shutdown("SIGINT").catch((err: unknown) => logger.error({ err }, "Bot shutdown failed."));
 });
 process.once("SIGTERM", () => {
-  void shutdown("SIGTERM");
+  void shutdown("SIGTERM").catch((err: unknown) => logger.error({ err }, "Bot shutdown failed."));
 });
 
 void main().catch(async (error: unknown) => {
@@ -673,8 +688,7 @@ void main().catch(async (error: unknown) => {
     { err: error, guildId },
     "AlphaCollective bot failed to start. Check the token, database, and Server Members intent.",
   );
-  client.destroy();
-  await pool.end().catch((closeError: unknown) => {
+  await shutdown("startup_failure").catch((closeError: unknown) => {
     logger.error({ err: closeError }, "Could not close the database pool.");
   });
   process.exitCode = 1;

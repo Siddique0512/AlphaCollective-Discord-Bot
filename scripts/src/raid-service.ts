@@ -1,5 +1,7 @@
-import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, sql, sum } from "drizzle-orm";
 import {
+  alphaAuctionBidsTable,
+  alphaAuctionsTable,
   alphaBalanceTransactionsTable,
   alphaBalancesTable,
   alphaRaidRewardsTable,
@@ -92,7 +94,7 @@ export async function createRaid(input: {
   if (input.reward > input.totalPool) {
     throw new RaidError("Per-member reward cannot exceed the total reward pool.");
   }
-  if (input.endsAt.getTime() <= Date.now()) {
+  if (!Number.isFinite(input.endsAt.getTime()) || input.endsAt.getTime() <= Date.now()) {
     throw new RaidError("Raid deadline must be in the future.");
   }
 
@@ -224,7 +226,7 @@ export async function editRaid(
     if (totalPool < paid) {
       throw new RaidError("Reward pool cannot be less than the amount already paid.");
     }
-    if (changes.endsAt && changes.endsAt.getTime() <= Date.now()) {
+    if (changes.endsAt && (!Number.isFinite(changes.endsAt.getTime()) || changes.endsAt.getTime() <= Date.now())) {
       throw new RaidError("Raid deadline must be in the future.");
     }
     if (changes.reward !== undefined) changesToApply.reward = reward;
@@ -552,8 +554,17 @@ export async function approveRaidSubmission(
       .for("update");
     if (!balance) throw new RaidError("Member balance could not be loaded.");
     const balanceAfter = balance.amount + raid.reward;
-    if (balanceAfter > maximumBalance) {
-      throw new RaidError("Reward would exceed the maximum supported Alpha$ balance.");
+    const [reserved] = await tx
+      .select({ amount: sum(alphaAuctionBidsTable.amount) })
+      .from(alphaAuctionBidsTable)
+      .innerJoin(alphaAuctionsTable, eq(alphaAuctionBidsTable.auctionId, alphaAuctionsTable.id))
+      .where(and(
+        eq(alphaAuctionsTable.guildId, guildId),
+        eq(alphaAuctionBidsTable.userId, submission.userId),
+        eq(alphaAuctionBidsTable.status, "active"),
+      ));
+    if (balanceAfter + Number(reserved?.amount ?? 0) > maximumBalance) {
+      throw new RaidError("Reward would exceed the maximum supported Alpha$ balance, including reserved bids.");
     }
 
     const now = new Date();

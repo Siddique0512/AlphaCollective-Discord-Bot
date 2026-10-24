@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
   REST,
@@ -158,7 +159,7 @@ async function sendError(
     error instanceof AuctionError
       ? error.message
       : "The auction action failed. No partial balance changes were applied.";
-  const reply = { content, ephemeral: true };
+  const reply = { content, flags: MessageFlags.Ephemeral as const };
   if (interaction.deferred) {
     await interaction.editReply({ content }).catch(() => undefined);
   } else if (interaction.replied) {
@@ -284,7 +285,7 @@ async function handleAuctionSubcommand(
   guildId: string,
 ) {
   await requireServer(interaction, guildId);
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const subcommand = interaction.options.getSubcommand();
 
   if (subcommand === "create") {
@@ -420,14 +421,14 @@ export async function handleAuctionButton(
     if (interaction.guildId !== guildId) {
       await interaction.reply({
         content: "Auctions are only available in the configured server.",
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
     if (ownerId !== interaction.user.id) {
       await interaction.reply({
         content: "Only the person who opened these entries can change pages.",
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
@@ -457,7 +458,7 @@ export async function handleAuctionButton(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "Auctions are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -470,7 +471,7 @@ export async function handleAuctionButton(
       return;
     }
 
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (await updateIfExpired(client, guildId, auctionId)) {
       await interaction.editReply("This auction has ended and has been settled.");
       return;
@@ -534,7 +535,7 @@ export async function handleAuctionModal(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "Auctions are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -543,7 +544,7 @@ export async function handleAuctionModal(
   const amountText = interaction.fields.getTextInputValue("amount").trim();
   const amount = Number(amountText);
   try {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (
       !/^\d+$/.test(amountText) ||
       !Number.isSafeInteger(amount) ||

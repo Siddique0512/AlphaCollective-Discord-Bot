@@ -1,5 +1,6 @@
 import { and, eq, sql, sum } from "drizzle-orm";
 import {
+  MessageFlags,
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from "discord.js";
@@ -149,9 +150,19 @@ export async function adjustAlphaBalance(input: {
       input.direction === "add"
         ? balanceBefore + input.amount
         : balanceBefore - input.amount;
-    if (balanceAfter > maxAlphaBalance) {
+    const [reservedRecord] = await tx
+      .select({ amount: sum(alphaAuctionBidsTable.amount) })
+      .from(alphaAuctionBidsTable)
+      .innerJoin(alphaAuctionsTable, eq(alphaAuctionBidsTable.auctionId, alphaAuctionsTable.id))
+      .where(and(
+        eq(alphaAuctionsTable.guildId, input.guildId),
+        eq(alphaAuctionBidsTable.userId, input.userId),
+        eq(alphaAuctionBidsTable.status, "active"),
+      ));
+    const reservedBalance = Number(reservedRecord?.amount ?? 0);
+    if (balanceAfter + reservedBalance > maxAlphaBalance) {
       throw new BalanceAdjustmentError(
-        "That addition would exceed the maximum supported Alpha$ balance.",
+        "That addition would exceed the maximum supported Alpha$ balance, including reserved bids.",
         "balance_limit",
       );
     }
@@ -177,7 +188,7 @@ export async function adjustAlphaBalance(input: {
       reason,
     });
 
-    return { balanceBefore, balanceAfter };
+    return { balanceBefore, balanceAfter, reservedBalance };
   });
 }
 
@@ -188,7 +199,7 @@ export async function handleOwnerBalanceCommand(
   if (!isBalanceCommandOwner(interaction.user.id)) {
     await interaction.reply({
       content: "Only the configured bot owner can use this command.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -196,12 +207,12 @@ export async function handleOwnerBalanceCommand(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "Balance adjustments are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const memberUser = interaction.options.getUser("member", true);
   const member = await interaction.guild?.members
@@ -229,22 +240,7 @@ export async function handleOwnerBalanceCommand(
       reason,
     });
 
-    const [reservedRecord] = await db
-      .select({ amount: sum(alphaAuctionBidsTable.amount) })
-      .from(alphaAuctionBidsTable)
-      .innerJoin(
-        alphaAuctionsTable,
-        eq(alphaAuctionBidsTable.auctionId, alphaAuctionsTable.id),
-      )
-      .where(
-        and(
-          eq(alphaAuctionsTable.guildId, guildId),
-          eq(alphaAuctionsTable.status, "active"),
-          eq(alphaAuctionBidsTable.userId, member.id),
-          eq(alphaAuctionBidsTable.status, "active"),
-        ),
-      );
-    const reservedBalance = Number(reservedRecord?.amount ?? 0);
+    const reservedBalance = adjustment.reservedBalance;
     const actionPastTense = direction === "add" ? "Added" : "Removed";
 
     await interaction.editReply(

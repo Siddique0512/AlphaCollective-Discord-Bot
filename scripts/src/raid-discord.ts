@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
   REST,
@@ -156,9 +157,9 @@ async function respondError(
   if (interaction.deferred) {
     await interaction.editReply({ content }).catch(() => undefined);
   } else if (interaction.replied) {
-    await interaction.followUp({ content, ephemeral: true }).catch(() => undefined);
+    await interaction.followUp({ content, flags: MessageFlags.Ephemeral }).catch(() => undefined);
   } else {
-    await interaction.reply({ content, ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => undefined);
   }
 }
 
@@ -208,7 +209,7 @@ export async function handleRaidCommand(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -222,14 +223,14 @@ export async function handleRaidCommand(
   if (staffActions.has(subcommand) && !isStaff(interaction)) {
     await interaction.reply({
       content: "This raid command is restricted to staff with Manage Server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
   try {
     if (subcommand === "create") {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const targetChannelId =
         interaction.options.getChannel("channel")?.id ?? interaction.channelId;
       const targetChannel =
@@ -278,7 +279,7 @@ export async function handleRaidCommand(
     }
 
     if (subcommand === "edit") {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const changes: Parameters<typeof editRaid>[2] = {};
       const postUrl = interaction.options.getString("post_url");
       const reward = interaction.options.getInteger("reward");
@@ -310,7 +311,7 @@ export async function handleRaidCommand(
     }
 
     if (subcommand === "end") {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raid = await endRaid(
         guildId,
         interaction.options.getInteger("raid_id", true),
@@ -333,12 +334,13 @@ export async function handleRaidButton(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
   try {
     const raidId = raidIdFromCustomId(interaction.customId);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const raid = await getRaid(guildId, raidId);
     if (
       !raid ||
@@ -347,10 +349,7 @@ export async function handleRaidButton(
     ) {
       throw new RaidError("This raid is closed and no longer accepting proof.");
     }
-    await interaction.reply({
-      ...buildProofPrompt(raid),
-      ephemeral: true,
-    });
+    await interaction.editReply(buildProofPrompt(raid));
   } catch (error) {
     await respondError(interaction, error, logger);
   }
@@ -364,7 +363,7 @@ export async function handleRaidEntriesButton(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -377,20 +376,18 @@ export async function handleRaidEntriesButton(
       await interaction.reply({
         content:
           "Proof entries and comment links are private to staff with moderation permissions. You will receive a private message when your submission is reviewed.",
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
     const { raidId, page } = raidEntriesPageFromCustomId(interaction.customId);
+    if (isPage) await interaction.deferUpdate();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const raid = await getRaid(guildId, raidId);
     if (!raid) throw new RaidError("Raid was not found.");
     const result = await listRaidEntries(guildId, raidId, page);
     const view = buildRaidEntriesMessage(raid, result);
-    if (isPage) {
-      await interaction.update(view);
-    } else {
-      await interaction.reply({ ...view, ephemeral: true });
-    }
+    await interaction.editReply(view);
   } catch (error) {
     await respondError(interaction, error, logger);
   }
@@ -404,14 +401,14 @@ export async function handleRaidDecisionButton(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
   if (!hasModerationPermission(interaction)) {
     await interaction.reply({
       content: "Only staff with Discord moderation permissions can review raid proofs.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -455,7 +452,7 @@ export async function handleRaidDecisionButton(
           error instanceof RaidError
             ? error.message
             : "Approval failed. No reward was paid.",
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
@@ -509,7 +506,7 @@ export async function handleRaidDecisionButton(
           ? "A confirmation DM was sent."
           : "The reward was paid, but the member's DM is blocked or unavailable."
       }`,
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   } catch (error) {
     await respondError(interaction, error, logger);
@@ -524,19 +521,20 @@ export async function handleRaidRejectModal(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
   if (!hasModerationPermission(interaction)) {
     await interaction.reply({
       content: "Only staff with Discord moderation permissions can review raid proofs.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
   const fromEntriesMessage = interaction.isFromMessage();
-  if (!fromEntriesMessage) await interaction.deferReply({ ephemeral: true });
+  if (fromEntriesMessage) await interaction.deferUpdate();
+  else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const decision = raidDecisionFromCustomId(interaction.customId);
     if (decision.action !== "reject-reason") {
@@ -559,7 +557,7 @@ export async function handleRaidRejectModal(
             decision.raidId,
             decision.page,
           );
-          await interaction.update(buildRaidEntriesMessage(raid, entries));
+          await interaction.editReply(buildRaidEntriesMessage(raid, entries));
         }
       } catch (error) {
         logger.warn(
@@ -591,7 +589,7 @@ export async function handleRaidRejectModal(
           : "The decision was saved, but the member's DM is blocked or unavailable."
       }`;
     if (interaction.replied) {
-      await interaction.followUp({ content: resultMessage, ephemeral: true });
+      await interaction.followUp({ content: resultMessage, flags: MessageFlags.Ephemeral });
     } else {
       await interaction.editReply(resultMessage);
     }
@@ -608,7 +606,7 @@ export async function handleRaidSubmitButton(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
@@ -636,11 +634,11 @@ export async function handleRaidModal(
   if (interaction.guildId !== guildId) {
     await interaction.reply({
       content: "AlphaCollective raids are only available in the configured server.",
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const raidId = raidIdFromCustomId(interaction.customId);
     const raid = await getRaid(guildId, raidId);

@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "oojBN__y50r07i4uY2m6_"
+uri = "file://docs/alpha-bot-audit.md"
+type = "text"
+title = "AlphaCollective audit and repair report"
+description = "Findings, repairs, changed files, actual test results, remaining risks, and deployment readiness."
+logical_id = "ad6bdc62-8c80-4ca4-8b8e-21a3592a42fb"
+content_hash = "sha256:d87ec88307ea9df2b750e92c3382ebb1635b7c847796e8a98e146fffc007500a"
+size = 10219
+mtime_ms = 1792838721777
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/ad6bdc62-8c80-4ca4-8b8e-21a3592a42fb/5b5952ef-ece6-4f95-8977-cfab40328a05"
+storage_version_token = "1792838751841382"
+content_type = "text/markdown"

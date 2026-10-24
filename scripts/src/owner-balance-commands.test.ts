@@ -68,7 +68,7 @@ test("balance adjustments are atomic, logged, and cannot make a balance negative
       amount: 25,
       reason: "Test grant",
     });
-    assert.deepEqual(added, { balanceBefore: 100, balanceAfter: 125 });
+    assert.deepEqual(added, { balanceBefore: 100, balanceAfter: 125, reservedBalance: 0 });
 
     const removed = await adjustAlphaBalance({
       guildId,
@@ -77,7 +77,7 @@ test("balance adjustments are atomic, logged, and cannot make a balance negative
       direction: "remove",
       amount: 30,
     });
-    assert.deepEqual(removed, { balanceBefore: 125, balanceAfter: 95 });
+    assert.deepEqual(removed, { balanceBefore: 125, balanceAfter: 95, reservedBalance: 0 });
 
     await assert.rejects(
       adjustAlphaBalance({
