@@ -7,6 +7,7 @@
     "hello": "tsx ./src/hello.ts",
     "alpha-bot": "tsx ./src/alpha-bot.ts",
     "start:production": "node ./production.mjs",
+    "check:production": "node ./production.mjs --check",
     "test": "tsx --test ./src/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

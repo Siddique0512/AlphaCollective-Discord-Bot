@@ -12,7 +12,13 @@ export async function acquireBotInstanceLock(
   onLost: () => void,
 ): Promise<() => void> {
   let released = false;
-  const lost = () => { if (!released) onLost(); };
+  let lossReported = false;
+  const lost = () => {
+    if (!released && !lossReported) {
+      lossReported = true;
+      onLost();
+    }
+  };
   connection.on("error", lost);
   connection.on("end", lost);
   try {
@@ -27,6 +33,7 @@ export async function acquireBotInstanceLock(
     throw error;
   }
   return () => {
+    if (released) return;
     released = true;
     // Destroy instead of returning a session with a held lock to the pool.
     connection.release(true);

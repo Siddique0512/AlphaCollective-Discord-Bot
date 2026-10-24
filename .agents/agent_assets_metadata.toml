@@ -14,3 +14,17 @@ mtime_ms = 1792838721777
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/ad6bdc62-8c80-4ca4-8b8e-21a3592a42fb/5b5952ef-ece6-4f95-8977-cfab40328a05"
 storage_version_token = "1792838751841382"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "PWlKOvsoh_e9zHnAi6mly"
+uri = "file://docs/always-on-hosting.md"
+type = "text"
+title = "AlphaCollective production preparation checklist"
+description = "Verified hosting setup, database-preservation steps, secret checks, costs, and approval gates. Nothing has been published."
+logical_id = "ed514f65-52c5-49c5-8e22-f33961f1035f"
+content_hash = "sha256:22ed39fc7b0dec3cd6d09d1d4cfcfb48ec6d4b6eb04f42a6a4ff9c493cc90cdc"
+size = 9442
+mtime_ms = 1792839965780
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:27a2f4e6-a458-46b8-94a8-877dbf7aba87/ed514f65-52c5-49c5-8e22-f33961f1035f/8731bf63-a043-4dab-8c28-01d30ab520a4"
+storage_version_token = "1792840061069596"
+content_type = "text/markdown"

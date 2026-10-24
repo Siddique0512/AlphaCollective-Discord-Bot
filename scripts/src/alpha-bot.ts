@@ -55,6 +55,7 @@ import { raidButtonPrefix } from "./raid-view";
 
 import { createBotLogger } from "./bot-logging";
 import { acquireBotInstanceLock } from "./bot-instance-lock";
+import { inspectProductionDatabase } from "./production-preflight";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -447,6 +448,10 @@ async function leaderboardMessage(ownerId: string, requestedPage: number) {
 }
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required in production.");
+    await inspectProductionDatabase(pool, guildId);
+  }
   releaseInstanceLock = await acquireBotInstanceLock(
     await pool.connect(),
     clientId,
@@ -695,8 +700,38 @@ process.once("SIGINT", () => {
 process.once("SIGTERM", () => {
   void shutdown("SIGTERM").catch((err: unknown) => logger.error({ err }, "Bot shutdown failed."));
 });
+if (process.send) {
+  process.once("disconnect", () => {
+    process.exitCode = 1;
+    void shutdown("supervisor_disconnected").catch((err: unknown) =>
+      logger.error({ err }, "Bot shutdown after supervisor loss failed."),
+    );
+  });
+}
 
-if (process.env.ALPHA_BOT_ENABLED === "false") {
+async function productionPreflight() {
+  if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required.");
+  const inspection = await inspectProductionDatabase(pool, guildId);
+  const rest = new REST({ version: "10" }).setToken(token);
+  const application = await rest.get(Routes.oauth2CurrentApplication()) as { id: string };
+  if (application.id !== clientId) throw new Error("The Discord token does not match the configured application.");
+  await rest.get(Routes.guild(guildId));
+  logger.info(
+    { ...inspection, discordCredentialsVerified: true, gatewayStarted: false, databaseWrites: false },
+    "Production preflight passed against the supplied database. No gateway login or rewards were performed.",
+  );
+}
+
+if (process.argv.includes("--preflight")) {
+  try {
+    await productionPreflight();
+  } catch (err) {
+    logger.error({ err }, "Production preflight failed; check credentials, copied economy tables, and connectivity.");
+    process.exitCode = 1;
+  } finally {
+    await shutdown("preflight_complete");
+  }
+} else if (process.env.ALPHA_BOT_ENABLED === "false") {
   logger.info("Development gateway is disabled. Production owns the Discord bot.");
   await pool.end();
 } else void main().catch(async (error: unknown) => {

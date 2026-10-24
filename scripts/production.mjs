@@ -57,4 +57,22 @@ export function startProduction({
   process.once("SIGINT", () => stop(0));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) startProduction();
+export async function checkProduction({
+  botFile = fileURLToPath(new URL("./dist/alpha-bot.mjs", import.meta.url)),
+} = {}) {
+  const child = spawn(process.execPath, ["--enable-source-maps", botFile, "--preflight"], {
+    stdio: "inherit",
+    env: { ...process.env, NODE_ENV: "production" },
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
+  return new Promise((resolve) => {
+    child.once("error", () => resolve(1));
+    child.once("close", (code) => resolve(code ?? 1));
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--check")) process.exitCode = await checkProduction();
+  else startProduction();
+}

@@ -44,4 +44,4 @@ _Populate as you build — sharp edges, "always run X before Y" rules._
 
 - See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
 - See `docs/always-on-hosting.md` for Reserved VM setup, first-publish data preservation, and the required development-to-production handoff.
-- Do not publish without explicit user confirmation. Production and development must never use the same Discord application concurrently, even with separate databases.
+- Do not publish, deploy, or activate billable hosting without explicit user confirmation. Production and development must never use the same Discord application concurrently, even with separate databases.

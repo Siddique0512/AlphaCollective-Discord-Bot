@@ -5,6 +5,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { checkProduction } from "./production.mjs";
 
 const supervisor = new URL("./production.mjs", import.meta.url).href;
 
@@ -41,6 +42,25 @@ test("starts API after readiness and stops bot on API failure", { timeout: 10_00
 
 test("times out a bot that never becomes ready", { timeout: 10_000 }, async (t) => {
   const f = await runFixture(t, "setInterval(()=>{},1000)", "", { startupMs: 150 });
+  const [code] = await f.exit;
+  assert.equal(code, 1);
+});
+
+test("production preflight runs only the check entry point and returns its status", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "alpha-preflight-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const botFile = join(dir, "check.mjs");
+  await writeFile(botFile, "if (!process.argv.includes('--preflight') || process.env.NODE_ENV !== 'production') process.exit(2);");
+  assert.equal(await checkProduction({ botFile }), 0);
+  await writeFile(botFile, "process.exit(9);");
+  assert.equal(await checkProduction({ botFile }), 9);
+});
+
+test("supervisor forces termination when a stalled child ignores SIGTERM", { timeout: 10_000 }, async (t) => {
+  const f = await runFixture(t,
+    "process.on('SIGTERM',()=>{}); setInterval(()=>{},1000);",
+    "",
+    { startupMs: 150, shutdownMs: 100 });
   const [code] = await f.exit;
   assert.equal(code, 1);
 });

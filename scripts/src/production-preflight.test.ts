@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { economyTables, inspectProductionDatabase } from "./production-preflight";
+
+function fixture({ accounts = "573", missingTable = false } = {}) {
+  const queries: string[] = [];
+  let released = false;
+  return {
+    queries,
+    get released() { return released; },
+    async connect() {
+      return {
+        async query(sql: string, params?: string[]) {
+          queries.push(sql);
+          if (missingTable && sql.includes("public.alpha_auctions")) {
+            throw new Error("missing relation");
+          }
+          if (params) assert.deepEqual(params, ["test-server"]);
+          return { rows: [{ count: params ? accounts : "7" }] };
+        },
+        release() { released = true; },
+      };
+    },
+  };
+}
+
+test("production database inspection is read-only and covers the whole economy", async () => {
+  const database = fixture();
+  const result = await inspectProductionDatabase(database, "test-server");
+  assert.equal(result.serverAccounts, 573);
+  assert.deepEqual(Object.keys(result.counts), [...economyTables]);
+  assert.equal(database.queries[0], "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  assert.equal(database.queries.at(-1), "COMMIT");
+  assert.ok(database.queries.every((sql) => /^(BEGIN|SELECT|COMMIT)/.test(sql)));
+  assert.equal(database.released, true);
+});
+
+test("an empty production economy fails closed before gateway startup", async () => {
+  const database = fixture({ accounts: "0" });
+  await assert.rejects(inspectProductionDatabase(database, "test-server"), /no accounts/);
+  assert.equal(database.queries.at(-1), "ROLLBACK");
+  assert.equal(database.released, true);
+});
+
+test("missing economy tables abort inspection rather than create or seed data", async () => {
+  const database = fixture({ missingTable: true });
+  await assert.rejects(inspectProductionDatabase(database, "test-server"), /missing relation/);
+  assert.equal(database.queries.at(-1), "ROLLBACK");
+  assert.equal(database.released, true);
+  assert.ok(database.queries.every((sql) => /^(BEGIN|SELECT|ROLLBACK)/.test(sql)));
+});
