@@ -39,6 +39,14 @@ import {
   handleOwnerBalanceCommand,
   ownerBalanceCommands,
 } from "./owner-balance-commands";
+import {
+  handleRaidButton,
+  handleRaidCommand,
+  handleRaidModal,
+  handleRaidSubmitButton,
+  registerRaidCommand,
+} from "./raid-discord";
+import { raidButtonPrefix } from "./raid-view";
 
 const logger = pino({ level: process.env["LOG_LEVEL"] ?? "info" });
 const insertBatchSize = 500;
@@ -412,6 +420,38 @@ async function main() {
   client.on(Events.InteractionCreate, (interaction) => {
     if (
       interaction.isChatInputCommand() &&
+      interaction.commandName === "raid"
+    ) {
+      void handleRaidCommand(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${raidButtonPrefix}:verify:`)
+    ) {
+      void handleRaidButton(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${raidButtonPrefix}:submit:`)
+    ) {
+      void handleRaidSubmitButton(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId.startsWith(`${raidButtonPrefix}:proof:`)
+    ) {
+      void handleRaidModal(interaction, guildId, logger);
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
       interaction.commandName === "auction"
     ) {
       void handleAuctionCommand(interaction, client, guildId, logger);
@@ -552,6 +592,8 @@ async function main() {
   await reconcileEmbedCommands();
   await registerAuctionCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /auction command.");
+  await registerRaidCommand(token, clientId, guildId);
+  logger.info({ guildId }, "Registered the /raid command.");
   await seedGuildBalances();
   if (!getConfiguredBotOwnerId()) {
     logger.warn(

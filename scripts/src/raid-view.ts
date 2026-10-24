@@ -1,0 +1,163 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+} from "discord.js";
+import type {
+  AlphaRaid,
+  AlphaRaidSubmission,
+} from "@workspace/db";
+import { embedBorderColor } from "./embed-theme";
+
+export const raidButtonPrefix = "alpha-raid";
+
+export function buildRaidEmbed(raid: AlphaRaid) {
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setAuthor({ name: "🔥 ALPHACOLLECTIVE RAID — ACTIVE" })
+    .setTitle(`Raid #${raid.id} · LIKE+COMMENT`)
+    .setDescription(`[🔗 View X post](${raid.postUrl})`)
+    .addFields(
+      { name: "Task", value: raid.task, inline: true },
+      {
+        name: "Reward",
+        value: `${raid.reward.toLocaleString()} Alpha$ per approved member`,
+        inline: true,
+      },
+      {
+        name: "Pool",
+        value: `${raid.remainingPool.toLocaleString()} Alpha$ remaining of ${raid.totalPool.toLocaleString()}`,
+        inline: true,
+      },
+      {
+        name: "Deadline",
+        value: `<t:${Math.floor(raid.endsAt.getTime() / 1000)}:R> · <t:${Math.floor(raid.endsAt.getTime() / 1000)}:f>`,
+      },
+    )
+    .setFooter({
+      text: "Complete the task on X · Click Verify Completion · Submit your direct comment link",
+    });
+}
+
+export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
+  if (raids.length === 0) {
+    return {
+      content: "There are no active AlphaCollective raids right now.",
+      embeds: [],
+      components: [],
+    };
+  }
+  const rows = raids.map((raid) =>
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${raidButtonPrefix}:verify:${raid.id}`)
+        .setLabel(`Verify Completion · Raid ${raid.id}`)
+        .setEmoji("✅")
+        .setStyle(ButtonStyle.Success),
+    ),
+  );
+  return {
+    embeds: raids.map(buildRaidEmbed),
+    components: rows,
+  };
+}
+
+export function buildProofPrompt(raid: AlphaRaid) {
+  const embed = new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("📋 Submit Your Proof")
+    .setDescription(
+      `**Task:** ${raid.task}\n**X post:** [View post](${raid.postUrl})\n**Estimated reward:** ${raid.reward.toLocaleString()} Alpha$`,
+    )
+    .addFields({
+      name: "Review",
+      value:
+        "Your proof will stay Pending until staff verifies the comment on X. A link alone does not earn a reward.",
+    });
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${raidButtonPrefix}:submit:${raid.id}`)
+      .setLabel("Submit Proof Link")
+      .setEmoji("🔗")
+      .setStyle(ButtonStyle.Primary),
+  );
+  return { embeds: [embed], components: [row] };
+}
+
+export function buildSubmissionReceipt(
+  submission: AlphaRaidSubmission,
+  raid: AlphaRaid,
+) {
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("Proof Submitted")
+    .setDescription(
+      `Submission **#${submission.id}** for Raid **#${raid.id}** is **Pending** staff review.\n\n[View your comment link](${submission.proofUrl})\nEstimated reward: **${raid.reward.toLocaleString()} Alpha$**`,
+    )
+    .setFooter({ text: "Use /raid status to check the result." });
+}
+
+export function buildPendingReviewMessage(
+  submissions: Array<{
+    id: number;
+    raidId: number;
+    userId: string;
+    proofUrl: string;
+    submittedAt: Date;
+    postUrl: string;
+    reward: number;
+    task: string;
+  }>,
+) {
+  const embed = new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("Pending Raid Proofs")
+    .setDescription(
+      submissions.length
+        ? submissions
+            .map(
+              (submission) =>
+                `**Submission #${submission.id} · Raid #${submission.raidId}**\nMember: <@${submission.userId}> · ${submission.task} · ${submission.reward.toLocaleString()} Alpha$\n[Original X post](${submission.postUrl}) · [Submitted comment](${submission.proofUrl})\nSubmitted <t:${Math.floor(submission.submittedAt.getTime() / 1000)}:R>`,
+            )
+            .join("\n\n")
+        : "There are no pending proof submissions.",
+    )
+    .setFooter({
+      text: "Open both links on X and verify the commenter, reply target, and task before using /raid approve.",
+    });
+  return { embeds: [embed], components: [] };
+}
+
+export function buildRaidStatusMessage(
+  submissions: Array<{
+    id: number;
+    raidId: number;
+    status: string;
+    proofUrl: string;
+    submittedAt: Date;
+    reviewedAt: Date | null;
+    reviewReason: string | null;
+    paidAt: Date | null;
+    reward: number;
+  }>,
+) {
+  const embed = new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("Your Raid Submissions")
+    .setDescription(
+      submissions.length
+        ? submissions
+            .map((submission) => {
+              const status =
+                submission.status === "reward_paid"
+                  ? "Reward Paid"
+                  : submission.status[0]!.toUpperCase() +
+                    submission.status.slice(1);
+              return `**Raid #${submission.raidId} · Submission #${submission.id}** — **${status}**\n${submission.reward.toLocaleString()} Alpha$ · [Proof link](${submission.proofUrl})\n${submission.reviewReason ? `Note: ${submission.reviewReason}\n` : ""}Submitted <t:${Math.floor(submission.submittedAt.getTime() / 1000)}:R>`;
+            })
+            .join("\n\n")
+        : "You have no raid proof submissions yet.",
+    );
+  return { embeds: [embed], components: [] };
+}

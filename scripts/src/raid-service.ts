@@ -1,0 +1,517 @@
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import {
+  alphaBalanceTransactionsTable,
+  alphaBalancesTable,
+  alphaRaidRewardsTable,
+  alphaRaidsTable,
+  alphaRaidSubmissionEventsTable,
+  alphaRaidSubmissionsTable,
+  db,
+  type AlphaRaid,
+  type AlphaRaidSubmission,
+} from "@workspace/db";
+
+const maximumBalance = 2_147_483_647;
+
+export class RaidError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RaidError";
+  }
+}
+
+export function parseXStatusLink(value: string) {
+  const normalized = value.trim();
+  let url: URL;
+  try {
+    url = new URL(normalized);
+  } catch {
+    throw new RaidError(
+      "Use a direct X post link in the form https://x.com/username/status/123456.",
+    );
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (
+    url.protocol !== "https:" ||
+    !["x.com", "twitter.com"].includes(host) ||
+    segments.length < 3 ||
+    segments[1]?.toLowerCase() !== "status" ||
+    !/^\d+$/.test(segments[2] ?? "")
+  ) {
+    throw new RaidError(
+      "Use a direct X post link in the form https://x.com/username/status/123456.",
+    );
+  }
+  return {
+    url: `https://${host}/${segments.slice(0, 3).join("/")}`,
+    postId: segments[2]!,
+  };
+}
+
+function assertPositiveInteger(value: number, label: string) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > maximumBalance) {
+    throw new RaidError(
+      `${label} must be a positive whole number no greater than ${maximumBalance.toLocaleString()}.`,
+    );
+  }
+}
+
+export async function createRaid(input: {
+  guildId: string;
+  creatorId: string;
+  postUrl: string;
+  task: "LIKE+COMMENT";
+  reward: number;
+  totalPool: number;
+  endsAt: Date;
+}) {
+  const post = parseXStatusLink(input.postUrl);
+  assertPositiveInteger(input.reward, "Reward");
+  assertPositiveInteger(input.totalPool, "Reward pool");
+  if (input.reward > input.totalPool) {
+    throw new RaidError("Per-member reward cannot exceed the total reward pool.");
+  }
+  if (input.endsAt.getTime() <= Date.now()) {
+    throw new RaidError("Raid deadline must be in the future.");
+  }
+
+  const [raid] = await db
+    .insert(alphaRaidsTable)
+    .values({
+      guildId: input.guildId,
+      creatorId: input.creatorId,
+      postUrl: post.url,
+      postId: post.postId,
+      task: input.task,
+      reward: input.reward,
+      totalPool: input.totalPool,
+      remainingPool: input.totalPool,
+      endsAt: input.endsAt,
+      status: "active",
+    })
+    .returning();
+  if (!raid) throw new RaidError("Raid could not be created.");
+  return raid;
+}
+
+export async function getRaid(guildId: string, raidId: number) {
+  const [raid] = await db
+    .select()
+    .from(alphaRaidsTable)
+    .where(
+      and(eq(alphaRaidsTable.guildId, guildId), eq(alphaRaidsTable.id, raidId)),
+    )
+    .limit(1);
+  return raid;
+}
+
+export async function listActiveRaids(guildId: string) {
+  const now = new Date();
+  await db
+    .update(alphaRaidsTable)
+    .set({ status: "ended", endedAt: now })
+    .where(
+      and(
+        eq(alphaRaidsTable.guildId, guildId),
+        eq(alphaRaidsTable.status, "active"),
+        sql`${alphaRaidsTable.endsAt} <= ${now}`,
+      ),
+    );
+  return db
+    .select()
+    .from(alphaRaidsTable)
+    .where(
+      and(
+        eq(alphaRaidsTable.guildId, guildId),
+        eq(alphaRaidsTable.status, "active"),
+      ),
+    )
+    .orderBy(asc(alphaRaidsTable.endsAt))
+    .limit(5);
+}
+
+export async function editRaid(
+  guildId: string,
+  raidId: number,
+  changes: Partial<{
+    postUrl: string;
+    reward: number;
+    totalPool: number;
+    endsAt: Date;
+  }>,
+) {
+  return db.transaction(async (tx) => {
+    const [raid] = await tx
+      .select()
+      .from(alphaRaidsTable)
+      .where(
+        and(
+          eq(alphaRaidsTable.guildId, guildId),
+          eq(alphaRaidsTable.id, raidId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!raid) throw new RaidError("Raid was not found.");
+    if (raid.status !== "active") throw new RaidError("Only active raids can be edited.");
+
+    const changesToApply: Partial<AlphaRaid> = {};
+    if (changes.postUrl !== undefined) {
+      const post = parseXStatusLink(changes.postUrl);
+      changesToApply.postUrl = post.url;
+      changesToApply.postId = post.postId;
+    }
+    const reward = changes.reward ?? raid.reward;
+    const totalPool = changes.totalPool ?? raid.totalPool;
+    assertPositiveInteger(reward, "Reward");
+    assertPositiveInteger(totalPool, "Reward pool");
+    if (reward > totalPool) {
+      throw new RaidError("Per-member reward cannot exceed the total reward pool.");
+    }
+    const paid = raid.totalPool - raid.remainingPool;
+    if (totalPool < paid) {
+      throw new RaidError("Reward pool cannot be less than the amount already paid.");
+    }
+    if (changes.endsAt && changes.endsAt.getTime() <= Date.now()) {
+      throw new RaidError("Raid deadline must be in the future.");
+    }
+    if (changes.reward !== undefined) changesToApply.reward = reward;
+    if (changes.totalPool !== undefined) {
+      changesToApply.totalPool = totalPool;
+      changesToApply.remainingPool = totalPool - paid;
+    }
+    if (changes.endsAt !== undefined) changesToApply.endsAt = changes.endsAt;
+
+    const [updated] = await tx
+      .update(alphaRaidsTable)
+      .set(changesToApply)
+      .where(eq(alphaRaidsTable.id, raidId))
+      .returning();
+    if (!updated) throw new RaidError("Raid could not be updated.");
+    return updated;
+  });
+}
+
+export async function endRaid(guildId: string, raidId: number) {
+  const now = new Date();
+  const [raid] = await db
+    .update(alphaRaidsTable)
+    .set({ status: "ended", endedAt: now })
+    .where(
+      and(
+        eq(alphaRaidsTable.guildId, guildId),
+        eq(alphaRaidsTable.id, raidId),
+        eq(alphaRaidsTable.status, "active"),
+      ),
+    )
+    .returning();
+  if (!raid) throw new RaidError("Raid was not found or has already ended.");
+  return raid;
+}
+
+export async function submitRaidProof(input: {
+  guildId: string;
+  raidId: number;
+  userId: string;
+  proofUrl: string;
+}) {
+  const proof = parseXStatusLink(input.proofUrl);
+  return db.transaction(async (tx) => {
+    const [raid] = await tx
+      .select()
+      .from(alphaRaidsTable)
+      .where(
+        and(
+          eq(alphaRaidsTable.guildId, input.guildId),
+          eq(alphaRaidsTable.id, input.raidId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!raid || raid.status !== "active" || raid.endsAt.getTime() <= Date.now()) {
+      throw new RaidError("This raid is no longer accepting proof.");
+    }
+    if (proof.postId === raid.postId) {
+      throw new RaidError("Submit a direct link to your comment, not the raid post.");
+    }
+
+    const [submission] = await tx
+      .insert(alphaRaidSubmissionsTable)
+      .values({
+        raidId: raid.id,
+        guildId: input.guildId,
+        userId: input.userId,
+        proofUrl: proof.url,
+        status: "pending",
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!submission) {
+      throw new RaidError("You already submitted proof for this raid.");
+    }
+    await tx.insert(alphaRaidSubmissionEventsTable).values({
+      raidId: raid.id,
+      submissionId: submission.id,
+      guildId: input.guildId,
+      userId: input.userId,
+      status: "pending",
+    });
+    return submission;
+  });
+}
+
+export async function getRaidSubmission(guildId: string, submissionId: number) {
+  const [submission] = await db
+    .select()
+    .from(alphaRaidSubmissionsTable)
+    .where(
+      and(
+        eq(alphaRaidSubmissionsTable.guildId, guildId),
+        eq(alphaRaidSubmissionsTable.id, submissionId),
+      ),
+    )
+    .limit(1);
+  return submission;
+}
+
+export async function listPendingRaidSubmissions(
+  guildId: string,
+  raidId?: number,
+) {
+  const filters = [
+    eq(alphaRaidSubmissionsTable.guildId, guildId),
+    eq(alphaRaidSubmissionsTable.status, "pending"),
+  ];
+  if (raidId !== undefined) filters.push(eq(alphaRaidSubmissionsTable.raidId, raidId));
+  return db
+    .select({
+      id: alphaRaidSubmissionsTable.id,
+      raidId: alphaRaidSubmissionsTable.raidId,
+      userId: alphaRaidSubmissionsTable.userId,
+      proofUrl: alphaRaidSubmissionsTable.proofUrl,
+      submittedAt: alphaRaidSubmissionsTable.submittedAt,
+      postUrl: alphaRaidsTable.postUrl,
+      reward: alphaRaidsTable.reward,
+      task: alphaRaidsTable.task,
+    })
+    .from(alphaRaidSubmissionsTable)
+    .innerJoin(
+      alphaRaidsTable,
+      eq(alphaRaidSubmissionsTable.raidId, alphaRaidsTable.id),
+    )
+    .where(and(...filters))
+    .orderBy(asc(alphaRaidSubmissionsTable.submittedAt))
+    .limit(10);
+}
+
+export async function listMemberRaidSubmissions(
+  guildId: string,
+  userId: string,
+  raidId?: number,
+) {
+  const filters = [
+    eq(alphaRaidSubmissionsTable.guildId, guildId),
+    eq(alphaRaidSubmissionsTable.userId, userId),
+  ];
+  if (raidId !== undefined) filters.push(eq(alphaRaidSubmissionsTable.raidId, raidId));
+  return db
+    .select({
+      id: alphaRaidSubmissionsTable.id,
+      raidId: alphaRaidSubmissionsTable.raidId,
+      status: alphaRaidSubmissionsTable.status,
+      proofUrl: alphaRaidSubmissionsTable.proofUrl,
+      submittedAt: alphaRaidSubmissionsTable.submittedAt,
+      reviewedAt: alphaRaidSubmissionsTable.reviewedAt,
+      reviewReason: alphaRaidSubmissionsTable.reviewReason,
+      paidAt: alphaRaidSubmissionsTable.paidAt,
+      reward: alphaRaidsTable.reward,
+    })
+    .from(alphaRaidSubmissionsTable)
+    .innerJoin(
+      alphaRaidsTable,
+      eq(alphaRaidSubmissionsTable.raidId, alphaRaidsTable.id),
+    )
+    .where(and(...filters))
+    .orderBy(desc(alphaRaidSubmissionsTable.submittedAt))
+    .limit(10);
+}
+
+export async function approveRaidSubmission(
+  guildId: string,
+  submissionId: number,
+  staffId: string,
+) {
+  return db.transaction(async (tx) => {
+    const [submission] = await tx
+      .select()
+      .from(alphaRaidSubmissionsTable)
+      .where(
+        and(
+          eq(alphaRaidSubmissionsTable.guildId, guildId),
+          eq(alphaRaidSubmissionsTable.id, submissionId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!submission) throw new RaidError("Submission was not found.");
+    if (submission.status !== "pending") {
+      throw new RaidError("This submission has already been reviewed.");
+    }
+
+    const [raid] = await tx
+      .select()
+      .from(alphaRaidsTable)
+      .where(eq(alphaRaidsTable.id, submission.raidId))
+      .for("update")
+      .limit(1);
+    if (!raid) throw new RaidError("Raid was not found.");
+    if (raid.remainingPool < raid.reward) {
+      throw new RaidError("The raid pool cannot cover this reward. No payment was made.");
+    }
+
+    await tx
+      .insert(alphaBalancesTable)
+      .values({ guildId, userId: submission.userId, balance: 0 })
+      .onConflictDoNothing();
+    const [balance] = await tx
+      .select({ amount: alphaBalancesTable.balance })
+      .from(alphaBalancesTable)
+      .where(
+        and(
+          eq(alphaBalancesTable.guildId, guildId),
+          eq(alphaBalancesTable.userId, submission.userId),
+        ),
+      )
+      .for("update");
+    if (!balance) throw new RaidError("Member balance could not be loaded.");
+    const balanceAfter = balance.amount + raid.reward;
+    if (balanceAfter > maximumBalance) {
+      throw new RaidError("Reward would exceed the maximum supported Alpha$ balance.");
+    }
+
+    const now = new Date();
+    await tx
+      .update(alphaBalancesTable)
+      .set({ balance: balanceAfter, updatedAt: now })
+      .where(
+        and(
+          eq(alphaBalancesTable.guildId, guildId),
+          eq(alphaBalancesTable.userId, submission.userId),
+        ),
+      );
+    await tx.insert(alphaBalanceTransactionsTable).values({
+      guildId,
+      userId: submission.userId,
+      actorId: staffId,
+      direction: "add",
+      amount: raid.reward,
+      balanceBefore: balance.amount,
+      balanceAfter,
+      reason: `Raid #${raid.id} reward (submission #${submission.id})`,
+      createdAt: now,
+    });
+    await tx.insert(alphaRaidRewardsTable).values({
+      raidId: raid.id,
+      submissionId: submission.id,
+      guildId,
+      userId: submission.userId,
+      approvedBy: staffId,
+      amount: raid.reward,
+      createdAt: now,
+    });
+    await tx.insert(alphaRaidSubmissionEventsTable).values([
+      {
+        raidId: raid.id,
+        submissionId: submission.id,
+        guildId,
+        userId: submission.userId,
+        actorId: staffId,
+        status: "approved",
+        createdAt: now,
+      },
+      {
+        raidId: raid.id,
+        submissionId: submission.id,
+        guildId,
+        userId: submission.userId,
+        actorId: staffId,
+        status: "reward_paid",
+        amount: raid.reward,
+        createdAt: now,
+      },
+    ]);
+    await tx
+      .update(alphaRaidsTable)
+      .set({
+        remainingPool: sql`${alphaRaidsTable.remainingPool} - ${raid.reward}`,
+      })
+      .where(eq(alphaRaidsTable.id, raid.id));
+    const [updated] = await tx
+      .update(alphaRaidSubmissionsTable)
+      .set({
+        status: "reward_paid",
+        reviewedBy: staffId,
+        reviewedAt: now,
+        paidAt: now,
+        reviewReason: "Manually verified and approved by staff.",
+      })
+      .where(eq(alphaRaidSubmissionsTable.id, submission.id))
+      .returning();
+    if (!updated) throw new RaidError("Submission could not be marked as paid.");
+    return { submission: updated, amount: raid.reward, balanceAfter };
+  });
+}
+
+export async function rejectRaidSubmission(
+  guildId: string,
+  submissionId: number,
+  staffId: string,
+  reason: string,
+) {
+  return db.transaction(async (tx) => {
+    const [submission] = await tx
+      .select()
+      .from(alphaRaidSubmissionsTable)
+      .where(
+        and(
+          eq(alphaRaidSubmissionsTable.guildId, guildId),
+          eq(alphaRaidSubmissionsTable.id, submissionId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!submission) throw new RaidError("Submission was not found.");
+    if (submission.status !== "pending") {
+      throw new RaidError("This submission has already been reviewed.");
+    }
+    const now = new Date();
+    const [updated] = await tx
+      .update(alphaRaidSubmissionsTable)
+      .set({
+        status: "rejected",
+        reviewedBy: staffId,
+        reviewedAt: now,
+        reviewReason: reason.trim().slice(0, 500) || "Rejected by staff.",
+      })
+      .where(eq(alphaRaidSubmissionsTable.id, submission.id))
+      .returning();
+    if (!updated) throw new RaidError("Submission could not be rejected.");
+    await tx.insert(alphaRaidSubmissionEventsTable).values({
+      raidId: submission.raidId,
+      submissionId: submission.id,
+      guildId,
+      userId: submission.userId,
+      actorId: staffId,
+      status: "rejected",
+      detail: reason.trim().slice(0, 500) || null,
+      createdAt: now,
+    });
+    return updated;
+  });
+}
+
+export type RaidSubmissionDisplay = Pick<
+  AlphaRaidSubmission,
+  "id" | "raidId" | "userId" | "proofUrl" | "submittedAt"
+>;
