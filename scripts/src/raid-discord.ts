@@ -9,6 +9,7 @@ import {
   type APIApplicationCommand,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type Client,
   type ModalSubmitInteraction,
   type PermissionsBitField,
 } from "discord.js";
@@ -18,13 +19,11 @@ import { parseAuctionEndTime } from "./auction-domain";
 import {
   approveRaidSubmission,
   createRaid,
+  endExpiredRaids,
   editRaid,
   endRaid,
   getRaid,
   listRaidEntries,
-  listActiveRaids,
-  listMemberRaidSubmissions,
-  listPendingRaidSubmissions,
   RaidError,
   rejectRaidSubmission,
   setRaidPublishedMessage,
@@ -62,6 +61,55 @@ export async function registerRaidCommand(
   } else {
     await rest.post(route, { body });
   }
+}
+
+async function refreshRaidAnnouncement(
+  client: Client,
+  guildId: string,
+  raidId: number,
+  logger: Logger,
+) {
+  try {
+    const raid = await getRaid(guildId, raidId);
+    if (!raid?.channelId || !raid.messageId) return;
+    const channel = await client.channels.fetch(raid.channelId);
+    if (!channel?.isTextBased() || !("messages" in channel)) return;
+    const message = await channel.messages.fetch(raid.messageId).catch(() => null);
+    if (!message) {
+      logger.warn({ guildId, raidId }, "Raid announcement message is missing.");
+      return;
+    }
+    await message.edit(buildActiveRaidsMessage([raid]));
+  } catch (error) {
+    logger.warn({ err: error, guildId, raidId }, "Could not refresh raid announcement.");
+  }
+}
+
+export function startRaidMaintenance(
+  client: Client,
+  guildId: string,
+  logger: Logger,
+) {
+  let running = false;
+  const checkExpired = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const expired = await endExpiredRaids(guildId);
+      for (const raid of expired) {
+        await refreshRaidAnnouncement(client, guildId, raid.id, logger);
+        logger.info({ guildId, raidId: raid.id }, "Closed an expired raid.");
+      }
+    } catch (error) {
+      logger.error({ err: error, guildId }, "Raid expiry check failed.");
+    } finally {
+      running = false;
+    }
+  };
+  void checkExpired();
+  const timer = setInterval(() => void checkExpired(), 30_000);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 function isStaff(interaction: ChatInputCommandInteraction) {
@@ -104,7 +152,7 @@ async function respondError(
   const content =
     error instanceof RaidError
       ? error.message
-      : "The raid action failed. No reward was paid.";
+      : "The action could not be confirmed. Check the entry status before trying again.";
   if (interaction.deferred) {
     await interaction.editReply({ content }).catch(() => undefined);
   } else if (interaction.replied) {
@@ -257,6 +305,7 @@ export async function handleRaidCommand(
         content: `Updated Raid #${raid.id}.`,
         embeds: [buildRaidEmbed(raid)],
       });
+      await refreshRaidAnnouncement(interaction.client, guildId, raid.id, logger);
       return;
     }
 
@@ -267,6 +316,7 @@ export async function handleRaidCommand(
         interaction.options.getInteger("raid_id", true),
       );
       await interaction.editReply(`Ended Raid #${raid.id}. Existing pending proofs can still be reviewed.`);
+      await refreshRaidAnnouncement(interaction.client, guildId, raid.id, logger);
       return;
     }
 
@@ -447,6 +497,12 @@ export async function handleRaidDecisionButton(
         "Payment succeeded, but the entries view could not be refreshed.",
       );
     }
+    await refreshRaidAnnouncement(
+      interaction.client,
+      guildId,
+      decision.raidId,
+      logger,
+    );
     await interaction.followUp({
       content: `Approved Raid #${decision.raidId}; paid **${payment.amount.toLocaleString()} Alpha$** to <@${payment.submission.userId}>. ${
         dmDelivered
@@ -495,14 +551,21 @@ export async function handleRaidRejectModal(
       decision.raidId,
     );
     if (interaction.isFromMessage()) {
-      const raid = await getRaid(guildId, decision.raidId);
-      if (raid) {
-        const entries = await listRaidEntries(
-          guildId,
-          decision.raidId,
-          decision.page,
+      try {
+        const raid = await getRaid(guildId, decision.raidId);
+        if (raid) {
+          const entries = await listRaidEntries(
+            guildId,
+            decision.raidId,
+            decision.page,
+          );
+          await interaction.update(buildRaidEntriesMessage(raid, entries));
+        }
+      } catch (error) {
+        logger.warn(
+          { err: error, raidId: decision.raidId },
+          "Rejection was saved, but the staff entries view could not be refreshed.",
         );
-        await interaction.update(buildRaidEntriesMessage(raid, entries));
       }
     }
     let dmDelivered = true;

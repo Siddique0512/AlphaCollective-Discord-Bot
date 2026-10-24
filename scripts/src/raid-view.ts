@@ -16,10 +16,15 @@ import { embedBorderColor } from "./embed-theme";
 export const raidButtonPrefix = "alpha-raid";
 
 export function buildRaidEmbed(raid: AlphaRaid) {
+  const isOpen = raid.status === "active" && raid.endsAt.getTime() > Date.now();
   return new EmbedBuilder()
     .setColor(embedBorderColor)
-    .setAuthor({ name: "🔥 ALPHACOLLECTIVE RAID — ACTIVE" })
-    .setTitle(`Raid #${raid.id} · ${raid.task.replaceAll("+", " + ")}`)
+    .setAuthor({
+      name: `🔥 ALPHACOLLECTIVE RAID — ${isOpen ? "ACTIVE" : "ENDED"}`,
+    })
+    .setTitle(
+      `Raid #${raid.id} · ${raid.task.replaceAll("+", " + ")}${isOpen ? "" : " · ENDED"}`,
+    )
     .setDescription(`[🔗 View X post](${raid.postUrl})`)
     .addFields(
       { name: "Task", value: raid.task, inline: true },
@@ -57,7 +62,10 @@ export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
         .setCustomId(`${raidButtonPrefix}:verify:${raid.id}`)
         .setLabel("Verify Completion")
         .setEmoji("✅")
-        .setStyle(ButtonStyle.Success),
+        .setStyle(ButtonStyle.Success)
+        .setDisabled(
+          raid.status !== "active" || raid.endsAt.getTime() <= Date.now(),
+        ),
       new ButtonBuilder()
         .setCustomId(`${raidButtonPrefix}:entries:${raid.id}:0`)
         .setLabel("View Entries")

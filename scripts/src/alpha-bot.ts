@@ -9,6 +9,7 @@ import {
   type APIApplicationCommand,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type Interaction,
 } from "discord.js";
 import {
   alphaAuctionBidsTable,
@@ -48,6 +49,7 @@ import {
   handleRaidRejectModal,
   handleRaidSubmitButton,
   registerRaidCommand,
+  startRaidMaintenance,
 } from "./raid-discord";
 import { raidButtonPrefix } from "./raid-view";
 
@@ -70,6 +72,33 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
 });
 let stopAuctionMaintenance: (() => void) | undefined;
+let stopRaidMaintenance: (() => void) | undefined;
+
+function dispatchInteraction(
+  interaction: Interaction,
+  action: () => Promise<unknown>,
+) {
+  void action().catch(async (error: unknown) => {
+    logger.error(
+      { err: error, userId: interaction.user.id },
+      "Unhandled interaction handler failure.",
+    );
+    if (!interaction.isRepliable()) return;
+    const payload = {
+      content: "That action could not be completed. Check its current status before retrying.",
+      ephemeral: true,
+    };
+    try {
+      if (interaction.deferred) {
+        await interaction.editReply({ content: payload.content });
+      }
+      else if (interaction.replied) await interaction.followUp(payload);
+      else await interaction.reply(payload);
+    } catch {
+      // Discord may have expired the interaction token; the failure is already logged.
+    }
+  });
+}
 
 function balanceCommand() {
   return new SlashCommandBuilder()
@@ -425,7 +454,9 @@ async function main() {
       interaction.isChatInputCommand() &&
       interaction.commandName === "raid"
     ) {
-      void handleRaidCommand(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidCommand(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -433,7 +464,9 @@ async function main() {
       interaction.isButton() &&
       interaction.customId.startsWith(`${raidButtonPrefix}:verify:`)
     ) {
-      void handleRaidButton(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidButton(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -442,7 +475,9 @@ async function main() {
       (interaction.customId.startsWith(`${raidButtonPrefix}:entries:`) ||
         interaction.customId.startsWith(`${raidButtonPrefix}:entries-page:`))
     ) {
-      void handleRaidEntriesButton(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidEntriesButton(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -451,7 +486,9 @@ async function main() {
       (interaction.customId.startsWith(`${raidButtonPrefix}:approve:`) ||
         interaction.customId.startsWith(`${raidButtonPrefix}:reject:`))
     ) {
-      void handleRaidDecisionButton(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidDecisionButton(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -459,7 +496,9 @@ async function main() {
       interaction.isButton() &&
       interaction.customId.startsWith(`${raidButtonPrefix}:submit:`)
     ) {
-      void handleRaidSubmitButton(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidSubmitButton(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -467,7 +506,9 @@ async function main() {
       interaction.isModalSubmit() &&
       interaction.customId.startsWith(`${raidButtonPrefix}:proof:`)
     ) {
-      void handleRaidModal(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidModal(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -475,7 +516,9 @@ async function main() {
       interaction.isModalSubmit() &&
       interaction.customId.startsWith(`${raidButtonPrefix}:reject-reason:`)
     ) {
-      void handleRaidRejectModal(interaction, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleRaidRejectModal(interaction, guildId, logger),
+      );
       return;
     }
 
@@ -483,7 +526,9 @@ async function main() {
       interaction.isChatInputCommand() &&
       interaction.commandName === "auction"
     ) {
-      void handleAuctionCommand(interaction, client, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleAuctionCommand(interaction, client, guildId, logger),
+      );
       return;
     }
 
@@ -491,7 +536,9 @@ async function main() {
       interaction.isButton() &&
       interaction.customId.startsWith(`${auctionButtonPrefix}:`)
     ) {
-      void handleAuctionButton(interaction, client, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleAuctionButton(interaction, client, guildId, logger),
+      );
       return;
     }
 
@@ -499,7 +546,9 @@ async function main() {
       interaction.isModalSubmit() &&
       interaction.customId.startsWith(`${auctionButtonPrefix}:submit:`)
     ) {
-      void handleAuctionModal(interaction, client, guildId, logger);
+      dispatchInteraction(interaction, () =>
+        handleAuctionModal(interaction, client, guildId, logger),
+      );
       return;
     }
 
@@ -533,23 +582,7 @@ async function main() {
 
       if (!commandHandler) return;
 
-      void commandHandler(interaction).catch(async (error: unknown) => {
-        logger.error(
-          { err: error, userId: interaction.user.id },
-          "Could not process an Alpha$ command.",
-        );
-
-        const reply = {
-          content: "I couldn't load that Alpha$ information. Please try again.",
-          ephemeral: true,
-        };
-
-        if (interaction.replied || interaction.deferred) {
-          await interaction.followUp(reply).catch(() => undefined);
-        } else {
-          await interaction.reply(reply).catch(() => undefined);
-        }
-      });
+      dispatchInteraction(interaction, () => commandHandler(interaction));
       return;
     }
 
@@ -560,7 +593,8 @@ async function main() {
       return;
     }
 
-    void (async (buttonInteraction: ButtonInteraction) => {
+    dispatchInteraction(interaction, () =>
+      (async (buttonInteraction: ButtonInteraction) => {
       if (buttonInteraction.guildId !== guildId) {
         await buttonInteraction.reply({
           content:
@@ -594,23 +628,8 @@ async function main() {
       await buttonInteraction.editReply(
         await leaderboardMessage(ownerId, requestedPage),
       );
-    })(interaction).catch(async (error: unknown) => {
-      logger.error(
-        { err: error, userId: interaction.user.id },
-        "Could not update the Alpha$ leaderboard.",
-      );
-
-      const reply = {
-        content: "I couldn't update the leaderboard. Please try again.",
-        ephemeral: true,
-      };
-
-      if (interaction.replied || interaction.deferred) {
-        await interaction.followUp(reply).catch(() => undefined);
-      } else {
-        await interaction.reply(reply).catch(() => undefined);
-      }
-    });
+      })(interaction),
+    );
   });
 
   await client.login(token);
@@ -630,12 +649,14 @@ async function main() {
     );
   }
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
+  stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
   logger.info({ guildId }, "AlphaCollective bot is ready.");
 }
 
 async function shutdown(signal: string) {
   logger.info({ signal }, "Stopping AlphaCollective bot.");
   stopAuctionMaintenance?.();
+  stopRaidMaintenance?.();
   client.destroy();
   await pool.end();
 }

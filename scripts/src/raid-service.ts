@@ -25,6 +25,12 @@ export type RaidTask =
   | "LIKE+COMMENT"
   | "LIKE+REPOST"
   | "LIKE+COMMENT+REPOST";
+const supportedRaidTasks = new Set<RaidTask>([
+  "LIKE",
+  "LIKE+COMMENT",
+  "LIKE+REPOST",
+  "LIKE+COMMENT+REPOST",
+]);
 
 function hasRaidTask(task: string, requested: "COMMENT" | "REPOST") {
   return task.split("+").includes(requested);
@@ -77,6 +83,9 @@ export async function createRaid(input: {
   totalPool: number;
   endsAt: Date;
 }) {
+  if (!supportedRaidTasks.has(input.task)) {
+    throw new RaidError("Choose a supported Like, Comment, and/or Repost task.");
+  }
   const post = parseXStatusLink(input.postUrl);
   assertPositiveInteger(input.reward, "Reward");
   assertPositiveInteger(input.totalPool, "Reward pool");
@@ -187,6 +196,16 @@ export async function editRaid(
       .limit(1);
     if (!raid) throw new RaidError("Raid was not found.");
     if (raid.status !== "active") throw new RaidError("Only active raids can be edited.");
+    if (changes.postUrl !== undefined) {
+      const [existingSubmission] = await tx
+        .select({ id: alphaRaidSubmissionsTable.id })
+        .from(alphaRaidSubmissionsTable)
+        .where(eq(alphaRaidSubmissionsTable.raidId, raidId))
+        .limit(1);
+      if (existingSubmission) {
+        throw new RaidError("The X post cannot be changed after members have submitted proof.");
+      }
+    }
 
     const changesToApply: Partial<AlphaRaid> = {};
     if (changes.postUrl !== undefined) {
@@ -240,6 +259,38 @@ export async function endRaid(guildId: string, raidId: number) {
     .returning();
   if (!raid) throw new RaidError("Raid was not found or has already ended.");
   return raid;
+}
+
+export async function endExpiredRaids(guildId: string, now = new Date()) {
+  const due = await db
+    .select({ id: alphaRaidsTable.id })
+    .from(alphaRaidsTable)
+    .where(
+      and(
+        eq(alphaRaidsTable.guildId, guildId),
+        eq(alphaRaidsTable.status, "active"),
+        sql`${alphaRaidsTable.endsAt} <= ${now}`,
+      ),
+    )
+    .orderBy(asc(alphaRaidsTable.endsAt))
+    .limit(100);
+  const ended = [];
+  for (const item of due) {
+    const [raid] = await db
+      .update(alphaRaidsTable)
+      .set({ status: "ended", endedAt: now })
+      .where(
+        and(
+          eq(alphaRaidsTable.guildId, guildId),
+          eq(alphaRaidsTable.id, item.id),
+          eq(alphaRaidsTable.status, "active"),
+          sql`${alphaRaidsTable.endsAt} <= ${now}`,
+        ),
+      )
+      .returning();
+    if (raid) ended.push(raid);
+  }
+  return ended;
 }
 
 export async function submitRaidProof(input: {
@@ -377,7 +428,13 @@ export async function listRaidEntries(
   page: number,
   pageSize = 4,
 ) {
-  if (!Number.isSafeInteger(page) || page < 0) {
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 0 ||
+    !Number.isSafeInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > 4
+  ) {
     throw new RaidError("That entries page is invalid.");
   }
   const filter = and(
@@ -474,7 +531,7 @@ export async function approveRaidSubmission(
       .where(eq(alphaRaidsTable.id, submission.raidId))
       .for("update")
       .limit(1);
-    if (!raid) throw new RaidError("Raid was not found.");
+    if (!raid || raid.guildId !== guildId) throw new RaidError("Raid was not found.");
     if (raid.remainingPool < raid.reward) {
       throw new RaidError("The raid pool cannot cover this reward. No payment was made.");
     }
