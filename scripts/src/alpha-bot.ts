@@ -34,6 +34,11 @@ import {
   startAuctionMaintenance,
 } from "./auction-discord";
 import { auctionButtonPrefix } from "./auction-view";
+import {
+  getConfiguredBotOwnerId,
+  handleOwnerBalanceCommand,
+  ownerBalanceCommands,
+} from "./owner-balance-commands";
 
 const logger = pino({ level: process.env["LOG_LEVEL"] ?? "info" });
 const insertBatchSize = 500;
@@ -123,6 +128,33 @@ async function registerLeaderboardCommand() {
 
   await rest.post(collectionRoute, { body });
   logger.info({ guildId }, "Added the /leaderboard command.");
+}
+
+async function registerOwnerBalanceCommands() {
+  const rest = new REST({ version: "10" }).setToken(token);
+  const collectionRoute = Routes.applicationGuildCommands(clientId, guildId);
+  const commands = (await rest.get(
+    collectionRoute,
+  )) as APIApplicationCommand[];
+
+  for (const body of ownerBalanceCommands()) {
+    const existingCommand = commands.find(
+      (command) => command.name === body.name,
+    );
+    if (existingCommand) {
+      await rest.patch(
+        Routes.applicationGuildCommand(
+          clientId,
+          guildId,
+          existingCommand.id,
+        ),
+        { body },
+      );
+    } else {
+      await rest.post(collectionRoute, { body });
+    }
+    logger.info({ guildId, commandName: body.name }, "Registered owner-only balance command.");
+  }
 }
 
 async function reconcileEmbedCommands() {
@@ -424,6 +456,10 @@ async function main() {
               }
             : interaction.commandName === "embedtitle"
               ? handleEmbedTitleCommand
+              : interaction.commandName === "addbalance" ||
+                  interaction.commandName === "removebalance"
+                ? (commandInteraction: ChatInputCommandInteraction) =>
+                    handleOwnerBalanceCommand(commandInteraction, guildId)
               : undefined;
 
       if (!commandHandler) return;
@@ -512,10 +548,16 @@ async function main() {
   await ready;
   await registerBalanceCommand();
   await registerLeaderboardCommand();
+  await registerOwnerBalanceCommands();
   await reconcileEmbedCommands();
   await registerAuctionCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /auction command.");
   await seedGuildBalances();
+  if (!getConfiguredBotOwnerId()) {
+    logger.warn(
+      "BOT_OWNER_ID is missing or invalid; owner-only balance commands will deny all users until configured.",
+    );
+  }
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   logger.info({ guildId }, "AlphaCollective bot is ready.");
 }

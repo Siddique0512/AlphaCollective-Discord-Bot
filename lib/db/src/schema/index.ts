@@ -18,4 +18,5 @@
 //   export type Post = typeof postsTable.$inferSelect;
 
 export * from "./alpha-balances";
+export * from "./alpha-balance-transactions";
 export * from "./alpha-auctions";
