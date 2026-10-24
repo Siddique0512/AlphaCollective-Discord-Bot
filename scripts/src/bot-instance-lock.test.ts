@@ -44,6 +44,36 @@ test("fails closed when the lock connection is lost", async () => {
   assert.equal(lost, 1);
 });
 
+test("rolling handoff waits without acquiring ownership twice or releasing the old owner's lock", async () => {
+  const connection = fakeConnection();
+  let attempts = 0;
+  let warnings = 0;
+  connection.query = async (text: string, values?: string[]) => {
+    connection.queries.push([text, ...(values ?? [])]);
+    return { rows: [{ locked: ++attempts >= 3 }] };
+  };
+  const release = await acquireBotInstanceLock(connection, "application", () => {}, {
+    waitForRelease: true, retryMs: 1, onWaiting: () => { warnings++; },
+  });
+  assert.equal(attempts, 3);
+  assert.equal(warnings, 1);
+  assert.equal(connection.released.length, 0);
+  assert.ok(connection.queries.every(query => query[0].startsWith("SELECT pg_try_advisory_lock")));
+  release();
+  assert.deepEqual(connection.released, [true]);
+});
+
+test("shutdown cancels a waiting candidate and closes its connection without gaining ownership", async () => {
+  const connection = fakeConnection(false);
+  const controller = new AbortController();
+  const acquiring = acquireBotInstanceLock(connection, "application", () => {}, {
+    waitForRelease: true, retryMs: 60_000, signal: controller.signal,
+    onWaiting: () => controller.abort(),
+  });
+  await assert.rejects(acquiring, { name: "AbortError" });
+  assert.deepEqual(connection.released, [true]);
+});
+
 test("PostgreSQL permits only one gateway owner and releases ownership on disconnect", async () => {
   const { pool } = await import("@workspace/db");
   const application = `lock-test-${randomUUID()}`;

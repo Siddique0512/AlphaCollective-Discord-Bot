@@ -80,6 +80,7 @@ let stopAuctionMaintenance: (() => void) | undefined;
 let stopRaidMaintenance: (() => void) | undefined;
 let stopMintAlerts: (() => Promise<void>) | undefined;
 let releaseInstanceLock: (() => void) | undefined;
+const gatewayStartupAbort = new AbortController();
 
 function dispatchInteraction(
   interaction: Interaction,
@@ -462,7 +463,15 @@ async function main() {
       // Fail closed immediately: the database may grant the lock to a new process.
       process.exit(1);
     },
+    {
+      waitForRelease: process.env.ALPHA_WAIT_FOR_GATEWAY_LOCK === "true",
+      signal: gatewayStartupAbort.signal,
+      onWaiting: () => logger.info(
+        "Waiting for the previous production gateway to release its database lock. No Discord connection or maintenance tasks have started.",
+      ),
+    },
   );
+  gatewayStartupAbort.signal.throwIfAborted();
   const ready = new Promise<void>((resolve) => {
     client.once(Events.ClientReady, () => resolve());
   });
@@ -693,6 +702,7 @@ let shutdownPromise: Promise<void> | undefined;
 function shutdown(signal: string): Promise<void> {
   shutdownPromise ??= (async () => {
     logger.info({ signal }, "Stopping AlphaCollective bot.");
+    gatewayStartupAbort.abort();
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
     await stopMintAlerts?.();
@@ -744,6 +754,7 @@ if (process.argv.includes("--preflight")) {
   logger.info("Development gateway is disabled. Production owns the Discord bot.");
   await pool.end();
 } else void main().catch(async (error: unknown) => {
+  if (gatewayStartupAbort.signal.aborted) return;
   logger.fatal(
     { err: error, guildId },
     "AlphaCollective bot failed to start. Check the token, database, and Server Members intent.",

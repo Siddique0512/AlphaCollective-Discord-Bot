@@ -23,3 +23,16 @@ exclusive-gateway handoff. Provider/runtime and database-access questions are in
 
 **Why:** The user requested compatibility preparation while preserving all existing
 features/data and explicitly prohibited deployment, purchases, or shutting down Replit.
+
+Keep infrastructure readiness separate from exclusive Discord gateway ownership
+during Reserved VM replacement.
+
+**Why:** Replit keeps the old VM running until the candidate passes its health
+probe. Requiring gateway ownership before serving that probe can deadlock a
+republish: the old owner cannot stop until the candidate is ready, while the
+candidate cannot obtain the old owner's lock. Runtime logs may be unavailable,
+so distinguish this confirmed design risk from an unobserved startup exception.
+
+**How to apply:** Allow candidate health readiness while it waits for exclusive
+ownership; never remove the lock, connect another gateway while waiting, or
+interpret HTTP readiness as evidence the bot is connected to Discord.

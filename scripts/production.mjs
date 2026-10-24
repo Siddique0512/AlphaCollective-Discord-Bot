@@ -18,7 +18,6 @@ export function startProduction({
 } = {}) {
   const children = new Set();
   let stopping = false;
-  let apiStarted = false;
   let exitCode = 0;
   let killTimer;
   const finish = () => {
@@ -41,7 +40,8 @@ export function startProduction({
   const launch = (file, ipc = false) => {
     const child = spawn(process.execPath, ["--enable-source-maps", file], {
       stdio: ipc ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
-      env: { ...process.env, NODE_ENV: "production", ALPHA_BOT_ENABLED: "true" },
+      env: { ...process.env, NODE_ENV: "production", ALPHA_BOT_ENABLED: "true",
+        ALPHA_WAIT_FOR_GATEWAY_LOCK: ipc ? "true" : "false" },
     });
     children.add(child);
     child.once("error", () => stop(1));
@@ -53,19 +53,22 @@ export function startProduction({
     return child;
   };
   const startupTimer = setTimeout(() => stop(1), startupMs);
+  // Reserved VM publishes keep the old VM alive until this API is ready.
+  // Serve the infrastructure probe before waiting for exclusive gateway
+  // ownership; otherwise old ownership and new readiness deadlock each other.
+  // API health is process health, NOT proof of a Discord gateway connection.
+  launch(apiFile);
   if (gatewayEnabled) {
+    console.info("Production health API starting; Discord connection is pending exclusive gateway ownership.");
     const bot = launch(botFile, true);
     bot.on("message", (message) => {
-      if (stopping || apiStarted || message?.type !== "alpha-bot-ready") return;
-      apiStarted = true;
+      if (stopping || message?.type !== "alpha-bot-ready") return;
       clearTimeout(startupTimer);
-      launch(apiFile);
+      console.info("Production Discord gateway reported ready.");
     });
   } else {
     console.info("Production gateway is disabled for data-handoff verification. API health does not mean the bot is online.");
-    apiStarted = true;
     clearTimeout(startupTimer);
-    launch(apiFile);
   }
   process.once("SIGTERM", () => stop(0));
   process.once("SIGINT", () => stop(0));

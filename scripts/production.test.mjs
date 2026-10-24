@@ -25,14 +25,60 @@ startProduction(${JSON.stringify({ botFile, apiFile, startupMs: 5000, shutdownMs
   return { child, marker, botMarker, exit: once(child, "exit") };
 }
 
-test("does not open API before bot ready and fails if bot exits", { timeout: 10_000 }, async (t) => {
-  const f = await runFixture(t, "process.exit(1)", "await import('node:fs/promises').then(fs => fs.writeFile(MARKER, 'started'))");
+test("opens health API before bot ready and still fails if the bot exits", { timeout: 10_000 }, async (t) => {
+  const f = await runFixture(t,
+    "setTimeout(()=>process.exit(1),300);",
+    "import {writeFileSync} from 'node:fs'; writeFileSync(MARKER,'started'); setInterval(()=>{},1000);");
   const [code] = await f.exit;
   assert.equal(code, 1);
-  await assert.rejects(readFile(f.marker), { code: "ENOENT" });
+  assert.equal(await readFile(f.marker, "utf8"), "started");
 });
 
-test("starts API after readiness and stops bot on API failure", { timeout: 10_000 }, async (t) => {
+test("candidate serves HTTP health while waiting for handoff, then gateway reports ready", { timeout: 10_000 }, async (t) => {
+  const f = await runFixture(t,
+    `import {existsSync,writeFileSync} from 'node:fs';
+writeFileSync(BOT_MARKER,'waiting');
+const poll = setInterval(()=>{
+  if (!existsSync(BOT_MARKER+'.release')) return;
+  clearInterval(poll);
+  process.send({type:'alpha-bot-ready'});
+  writeFileSync(BOT_MARKER,'ready');
+},10);
+setInterval(()=>{},1000);`,
+    `import {createServer} from 'node:http';
+import {writeFileSync} from 'node:fs';
+const server=createServer((req,res)=>{
+  res.writeHead(req.url==='/api/healthz'?200:404);
+  res.end('ok');
+});
+server.listen(0,'127.0.0.1',()=>{
+  writeFileSync(MARKER,String(server.address().port));
+});`);
+  const waitForFile = async (path, value) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        const result = await readFile(path, "utf8");
+        if (!value || result === value) return result;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error("Fixture did not reach expected handoff state");
+  };
+  const port = await waitForFile(f.marker);
+  await waitForFile(f.botMarker, "waiting");
+  const health = await fetch(`http://127.0.0.1:${port}/api/healthz`);
+  assert.equal(health.status, 200);
+  assert.equal(await readFile(f.botMarker, "utf8"), "waiting");
+  await writeFile(f.botMarker + ".release", "previous instance stopped");
+  await waitForFile(f.botMarker, "ready");
+  f.child.kill("SIGTERM");
+  const [code] = await f.exit;
+  assert.equal(code, 0);
+});
+
+test("stops the bot on API failure", { timeout: 10_000 }, async (t) => {
   const f = await runFixture(t,
     "process.send({type:'alpha-bot-ready'}); setInterval(()=>{},1000);",
     "await import('node:fs/promises').then(fs => fs.writeFile(MARKER, 'started')); process.exit(2);");
@@ -42,7 +88,7 @@ test("starts API after readiness and stops bot on API failure", { timeout: 10_00
 });
 
 test("times out a bot that never becomes ready", { timeout: 10_000 }, async (t) => {
-  const f = await runFixture(t, "setInterval(()=>{},1000)", "", { startupMs: 150 });
+  const f = await runFixture(t, "setInterval(()=>{},1000)", "setInterval(()=>{},1000)", { startupMs: 150 });
   const [code] = await f.exit;
   assert.equal(code, 1);
 });
@@ -60,7 +106,7 @@ test("production preflight runs only the check entry point and returns its statu
 test("supervisor forces termination when a stalled child ignores SIGTERM", { timeout: 10_000 }, async (t) => {
   const f = await runFixture(t,
     "process.on('SIGTERM',()=>{}); setInterval(()=>{},1000);",
-    "",
+    "setInterval(()=>{},1000)",
     { startupMs: 150, shutdownMs: 100 });
   const [code] = await f.exit;
   assert.equal(code, 1);

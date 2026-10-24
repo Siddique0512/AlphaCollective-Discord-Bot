@@ -81,10 +81,18 @@ It cannot coordinate separate development/production databases or another host
 using a different database: the cutover step to disable development is mandatory.
 Do not launch the gateway in API dev startup, multiple services, or replica loops.
 
-During replacement deployments, stop the old production instance before the new
-one needs the lock. A duplicate fails closed rather than processing interactions.
-If a replacement fails because the old instance still holds the lock, let the old
-instance stop and retry publishing/restart. Do not remove the guard to force it.
+During a Reserved VM replacement, the platform keeps the old VM running until
+the candidate passes its HTTP health probe. The supervisor therefore starts the
+health API immediately. Its candidate gateway waits for the old gateway's database
+lock without connecting to Discord or processing economy maintenance. After
+promotion stops the old VM and releases its lock, the new gateway acquires it and
+starts normally. Other entry points still reject duplicate ownership by default.
+Do not remove the lock or start the development gateway to force recovery.
+
+An HTTP 200 proves process readiness, not a Discord connection. Confirm the
+`AlphaCollective bot is ready.` / `Production Discord gateway reported ready.`
+log before calling the bot online. The supervisor still fails both children if
+either exits or the gateway does not become ready within its startup timeout.
 
 For rollback, stop production first; never start development alongside it.
 Once real activity has reached production, do not resume from the old development
