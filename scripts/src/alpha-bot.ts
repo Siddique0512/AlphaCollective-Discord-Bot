@@ -56,6 +56,7 @@ import { raidButtonPrefix } from "./raid-view";
 import { createBotLogger } from "./bot-logging";
 import { acquireBotInstanceLock } from "./bot-instance-lock";
 import { inspectProductionDatabase } from "./production-preflight";
+import { startMintAlerts } from "./mint-worker";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -77,6 +78,7 @@ const client = new Client({
 });
 let stopAuctionMaintenance: (() => void) | undefined;
 let stopRaidMaintenance: (() => void) | undefined;
+let stopMintAlerts: (() => Promise<void>) | undefined;
 let releaseInstanceLock: (() => void) | undefined;
 
 function dispatchInteraction(
@@ -677,6 +679,12 @@ async function main() {
   }
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
+  // Optional provider failures must not take balances, auctions, or raids offline.
+  try {
+    stopMintAlerts = await startMintAlerts(client, pool, guildId, logger);
+  } catch {
+    logger.error("Mint alerts could not initialize; existing bot features remain available. Check OpenSea key, network access, and alert tables.");
+  }
   logger.info({ guildId }, "AlphaCollective bot is ready.");
   process.send?.({ type: "alpha-bot-ready" });
 }
@@ -687,6 +695,7 @@ function shutdown(signal: string): Promise<void> {
     logger.info({ signal }, "Stopping AlphaCollective bot.");
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
+    await stopMintAlerts?.();
     await client.destroy();
     releaseInstanceLock?.();
     await pool.end();

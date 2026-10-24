@@ -4,3 +4,4 @@
 - [Alpha$ raid policy](alpha-raid-policy.md) — Mint only staff-approved rewards within each raid’s pool cap; direct X links require manual verification unless X API is connected.
 - [Hosting handoff](alpha-hosting-handoff.md) — Development holds real economy data; first publishing needs a frozen full-data copy and exclusive Discord gateway ownership.
 - [Discord command comparisons](discord-command-comparisons.md) — Serialize nested builders before comparing live definitions; normalize omitted API defaults to avoid false drift.
+- [Mint alert policy](alpha-mint-policy.md) — OpenSea-backed Ethereum, Robinhood and Ink alerts must exclude low-offer and disabled collections; never imply offer counts prove safety.

@@ -21,3 +21,4 @@ export * from "./alpha-balances";
 export * from "./alpha-balance-transactions";
 export * from "./alpha-auctions";
 export * from "./alpha-raids";
+export * from "./alpha-mint-alerts";
