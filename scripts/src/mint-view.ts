@@ -1,7 +1,31 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
   escapeMarkdown, type MessageCreateOptions } from "discord.js";
 import { embedBorderColor } from "./embed-theme";
-import { mintRoleId, type MintAlert } from "./mint-provider";
+import { httpsUrl, mintRoleId, type MintAlert } from "./mint-provider";
+import { walletExplorer } from "./mint-policy";
+
+function walletDetails(alert: MintAlert, wallet: string): string {
+  const explorer = walletExplorer(alert.chain, wallet);
+  const address = explorer ? `[\`${wallet}\`](${explorer})` : `\`${wallet}\``;
+  const history = alert.walletHistory?.[wallet];
+  if (!history || !httpsUrl(history.sourceUrl)) return `${address}\nInsufficient wallet history`;
+  const lines: string[] = [];
+  if (history.trackingName) lines.push(`Tracking: ${escapeMarkdown(history.trackingName).slice(0, 100)}`);
+  for (const [label, value] of [
+    ["Successful mints", history.successfulMints],
+    ["Profitable trades", history.profitableTrades],
+    ["Scam/rug exposures", history.scamRugExposures],
+  ] as const) {
+    if (Number.isSafeInteger(value) && value! >= 0) lines.push(`${label}: ${value}`);
+  }
+  if (typeof history.winRate === "number" && Number.isFinite(history.winRate) &&
+      history.winRate >= 0 && history.winRate <= 100) lines.push(`Win rate: ${history.winRate}%`);
+  if (lines.length === 0 || (lines.length === 1 && history.trackingName)) {
+    lines.push("Insufficient wallet history");
+  }
+  lines.push(`[History source](${httpsUrl(history.sourceUrl)})`);
+  return `${address}\n${lines.join("\n")}`;
+}
 
 export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
   const embed = new EmbedBuilder().setColor(embedBorderColor)
@@ -11,12 +35,15 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     .addFields(
       { name: "⛓ Network", value: escapeMarkdown(alert.chain), inline: true },
       { name: "👛 Observed activity", value: `${alert.wallets.length} wallet(s) · ${alert.observedMints} mint event(s) in this batch`, inline: true },
-      { name: "Wallet address", value: alert.wallets.slice(0, 5).map(wallet => `\`${wallet}\``).join("\n") },
-      { name: "Collection contract", value: `\`${alert.contract}\`` },
       { name: "OpenSea offers", value: `At least ${alert.activeOffers} active offers observed · does not guarantee safety` },
     )
-    .setFooter({ text: "AlphaCollective · OpenSea data · One alert per collection/network" })
+    .setFooter({ text: "AlphaCollective · OpenSea data" })
     .setTimestamp(alert.timestamp * 1000);
+  for (const wallet of alert.wallets.slice(0, 5)) {
+    embed.addFields({ name: "Wallet address", value: walletDetails(alert, wallet) });
+  }
+  if (alert.activity) embed.addFields({ name: "Recent trading activity",
+    value: `${alert.activity.window === "one_hour" ? "1h" : "24h"} · ${alert.activity.sales} sales · ${alert.activity.volume} ${escapeMarkdown(alert.activity.symbol)}` });
   if (alert.logoUrl) embed.setThumbnail(alert.logoUrl);
   if (alert.tier) embed.addFields({ name: "Mint stage / tier", value: escapeMarkdown(alert.tier).slice(0, 200), inline: true });
   if (alert.floor) embed.addFields({ name: "Floor price", value: escapeMarkdown(alert.floor), inline: true });

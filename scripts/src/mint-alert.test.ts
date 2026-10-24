@@ -5,6 +5,7 @@ import { OpenSeaError, OpenSeaMintProvider, mintRoleId, parseMintEvent,
   httpsUrl, type MintAlert, type MintEvent } from "./mint-provider";
 import { MintPoller } from "./mint-worker";
 import type { MintCursor, MintStore } from "./mint-store";
+import { mintActivityPolicy, walletExplorer } from "./mint-policy";
 
 const contract = `0x${"a".repeat(40)}`;
 const wallet = `0x${"b".repeat(40)}`;
@@ -24,8 +25,11 @@ const offers = Array.from({ length: 4 }, (_, index) => ({
   order_hash: `0x${String(index + 1).repeat(64)}`,
   protocol_data: { parameters: { startTime: "1", endTime: "9999999999" } },
 }));
+const activeStats = { intervals: [{ interval: "one_day", sales: 12, volume: 1,
+  volume_symbol: "ETH" }], total: { floor_price: 1.25, floor_price_symbol: "ETH" } };
 function providerFixture(options: {
   collection?: unknown; offers?: unknown; stats?: unknown; drop?: unknown; fail?: number;
+  statsFail?: number; policy?: ReturnType<typeof mintActivityPolicy>;
 } = {}) {
   const calls: string[] = [];
   const request = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -37,14 +41,17 @@ function providerFixture(options: {
     if (url.pathname === "/api/v2/events") data = { asset_events: [rawEvent] };
     else if (url.pathname === "/api/v2/chains") data = { chains: [{ chain: "ink" }] };
     else if (url.pathname.includes("/offers/")) data = { offers: options.offers ?? offers };
-    else if (url.pathname.endsWith("/stats")) data = options.stats ?? { total: { floor_price: 1.25, floor_price_symbol: "ETH" } };
+    else if (url.pathname.endsWith("/stats")) {
+      data = options.stats ?? activeStats;
+      status = options.statsFail ?? status;
+    }
     else if (url.pathname.includes("/drops/")) {
       data = options.drop ?? {};
       if (!options.drop && !options.fail) status = 404;
     } else data = options.collection ?? collection;
     return new Response(JSON.stringify(data), { status });
   }) as typeof fetch;
-  return { provider: new OpenSeaMintProvider("private-test-key", request), calls };
+  return { provider: new OpenSeaMintProvider("private-test-key", request, options.policy), calls };
 }
 
 test("OpenSea transfer_type=mint events are accepted on all three configured networks", () => {
@@ -107,7 +114,7 @@ test("verified live drop supplies the mint button, real tier and bounded progres
   assert.ok(result?.mintUrl);
 });
 test("non-live drops and missing floor symbols never produce fabricated mint links or floors", async () => {
-  const result = await providerFixture({ stats: { total: { floor_price: 0.5 } },
+  const result = await providerFixture({ stats: { ...activeStats, total: { floor_price: 0.5 } },
     drop: { is_minting: false, opensea_url: "https://opensea.io" } }).provider.enrich([event]);
   assert.equal(result?.mintUrl, undefined);
   assert.equal(result?.floor, undefined);
@@ -138,16 +145,99 @@ test("all available destinations produce link buttons without interaction callba
     button.style === 5 && !button.custom_id));
 });
 
+test("contract field and lifetime footer are removed; wallets link to explorers with honest history fallback", () => {
+  const embed = JSON.parse(JSON.stringify(buildMintAlert(alert).embeds?.[0]));
+  assert.ok(!JSON.stringify(embed).includes(contract));
+  assert.equal(embed.footer.text, "AlphaCollective · OpenSea data");
+  const field = embed.fields.find((value: { name: string }) => value.name === "Wallet address");
+  assert.ok(field.value.includes(`https://explorer.inkonchain.com/address/${wallet}`));
+  assert.ok(field.value.includes("Insufficient wallet history"));
+  assert.equal(walletExplorer("ethereum", wallet), `https://etherscan.io/address/${wallet}`);
+  assert.equal(walletExplorer("robinhood", wallet), `https://robinhoodchain.blockscout.com/address/${wallet}`);
+  assert.equal(walletExplorer("unknown", wallet), undefined);
+  assert.equal(walletExplorer("ink", "invalid"), undefined);
+});
+test("sourced wallet history renders only present, valid metrics; missing metrics are not invented", () => {
+  const withHistory = { ...alert, walletHistory: { [wallet]: {
+    sourceUrl: "https://example.com/verified-history", trackingName: "Wallet One",
+    successfulMints: 3, profitableTrades: 2, winRate: 50, scamRugExposures: 1,
+  } } };
+  const serialized = JSON.stringify(buildMintAlert(withHistory));
+  for (const expected of ["Wallet One", "Successful mints: 3", "Profitable trades: 2",
+    "Win rate: 50%", "Scam/rug exposures: 1", "History source"]) assert.ok(serialized.includes(expected));
+  const invalid = JSON.stringify(buildMintAlert({ ...alert, walletHistory: { [wallet]: {
+    sourceUrl: "https://example.com/history", winRate: 120, successfulMints: -1,
+  } } }));
+  assert.ok(invalid.includes("Insufficient wallet history"));
+  assert.ok(!invalid.includes("Win rate"));
+});
+test("missing, stale-window, low-volume and inactive statistics fail closed, regardless of lifetime volume", async () => {
+  for (const stats of [
+    {}, { total: { volume: 100000 } }, { intervals: [] },
+    { intervals: [{ interval: "seven_day", volume: 100, sales: 100, volume_symbol: "ETH" }] },
+    { intervals: [{ interval: "one_day", volume: 0.099, sales: 100, volume_symbol: "ETH" }] },
+    { intervals: [{ interval: "one_day", volume: 1, sales: 4, volume_symbol: "ETH" }] },
+    { intervals: [{ interval: "one_day", volume: 100, sales: 100, volume_symbol: "UNKNOWN" }] },
+    { intervals: [{ interval: "one_day", volume: "100", sales: 100, volume_symbol: "ETH" }] },
+    { intervals: [{ interval: "one_day", volume: 100, sales: 5.5, volume_symbol: "ETH" }] },
+  ]) assert.equal(await providerFixture({ stats }).provider.enrich([event]), undefined);
+});
+test("explicit rugged or suspicious flags suppress alerts despite active trading", async () => {
+  for (const flag of ["is_suspicious", "is_rugged"]) {
+    assert.equal(await providerFixture({ collection: { ...collection, [flag]: true } })
+      .provider.enrich([event]), undefined);
+  }
+});
+test("activity thresholds are configurable and malformed thresholds never silently weaken filters", async () => {
+  const policy = mintActivityPolicy({ ALPHA_MINT_MIN_SALES: "10",
+    ALPHA_MINT_MIN_ACTIVE_OFFERS: "5", ALPHA_MINT_ACTIVITY_WINDOW: "one_hour",
+    ALPHA_MINT_MIN_VOLUME_JSON: '{"ETH":2}', ALPHA_MINT_BLOCKED_COLLECTIONS: "example,ink:0xdead" });
+  assert.equal(policy.minOffers, 5);
+  assert.equal(policy.minSales, 10);
+  assert.equal(policy.window, "one_hour");
+  assert.equal(policy.minVolume.ETH, 2);
+  assert.equal(policy.blockedCollections.has("example"), true);
+  // Inject the same fixture transport; a block must happen before any provider request.
+  const blocked = new OpenSeaMintProvider("private-test-key",
+    (async () => { throw new Error("blocked collection must not be requested"); }) as typeof fetch, policy);
+  assert.equal(await blocked.enrich([event]), undefined);
+  for (const env of [
+    { ALPHA_MINT_MIN_SALES: "0" }, { ALPHA_MINT_MIN_ACTIVE_OFFERS: "3" },
+    { ALPHA_MINT_MIN_VOLUME_JSON: '{"ETH":0}' }, { ALPHA_MINT_MIN_VOLUME_JSON: "bad" },
+    { ALPHA_MINT_MIN_VOLUME_JSON: '{}' }, { ALPHA_MINT_ACTIVITY_WINDOW: "seven_day" },
+  ]) assert.throws(() => mintActivityPolicy(env));
+});
+test("custom time windows and volume thresholds are applied by the provider, including exact boundaries", async () => {
+  const policy = mintActivityPolicy({ ALPHA_MINT_ACTIVITY_WINDOW: "one_hour",
+    ALPHA_MINT_MIN_SALES: "8", ALPHA_MINT_MIN_VOLUME_JSON: '{"USDG":100}' });
+  const stats = { intervals: [{ interval: "one_hour", sales: 8, volume: 100, volume_symbol: "USDG" }] };
+  const qualified = await providerFixture({ policy, stats }).provider.enrich([event]);
+  assert.deepEqual(qualified?.activity, { window: "one_hour", sales: 8, volume: 100, symbol: "USDG" });
+  assert.equal(await providerFixture({ policy, stats: activeStats }).provider.enrich([event]), undefined);
+  const moreOffers = mintActivityPolicy({ ALPHA_MINT_MIN_ACTIVE_OFFERS: "5" });
+  assert.equal(await providerFixture({ policy: moreOffers }).provider.enrich([event]), undefined);
+  assert.equal(await providerFixture({ policy: mintActivityPolicy({
+    ALPHA_MINT_BLOCKED_COLLECTIONS: `ink:${contract}`,
+  }) }).provider.enrich([event]), undefined);
+});
+test("unavailable market statistics suppress alerts instead of inventing activity", async () => {
+  assert.equal(await providerFixture({ statsFail: 404 }).provider.enrich([event]), undefined);
+  await assert.rejects(providerFixture({ statsFail: 503 }).provider.enrich([event]), OpenSeaError);
+});
+
 class MemoryStore implements MintStore {
   state: MintCursor = { after: 900 };
   claims = new Map<string, string>();
   messages = 0;
+  cooling = false;
+  async ready() { return !this.cooling; }
   async cursor() { return { ...this.state }; }
   async save(cursor: MintCursor) { this.state = { ...cursor }; }
   async exists(chain: string, contract: string) { return this.claims.has(`${chain}:${contract}`); }
   async claim(value: MintAlert) {
     const key = `${value.chain}:${value.contract}`;
-    if (this.claims.has(key)) return false;
+    if (this.cooling || this.claims.has(key)) return false;
+    this.cooling = true;
     this.claims.set(key, "sending"); return true;
   }
   async sent(value: MintAlert) { this.claims.set(`${value.chain}:${value.contract}`, "sent"); this.messages++; }
@@ -208,6 +298,9 @@ test("rate limits leave the processing checkpoint intact for a subsequent retry"
 });
 test("durable pagination resumes after bounded pages without skipping backlog", async () => {
   const fixture = pollFixture({ next: "page-two" });
+  // No eligible new collection on these pages; exercise repeated cursor
+  // protection without legitimately stopping early after an alert send.
+  fixture.store.claims.set(`${event.chain}:${event.contract}`, "sent");
   await assert.rejects(fixture.poller.tick(), /repeated/);
   assert.equal(fixture.store.state.next, "page-two");
   assert.equal(fixture.store.state.after, 900);
@@ -231,7 +324,8 @@ test("one missing collection does not block another collection's alert", async (
   }, store, async () => { sends++; return "id"; }, logger, () => 1000);
   await poller.tick();
   assert.equal(sends, 1);
-  assert.equal(store.state.after, 970);
+  // Keep this page for resumption after cooldown; don't lose later candidates.
+  assert.equal(store.state.after, 900);
 });
 test("bounded pagination retains the sixth page across worker restarts", async () => {
   const store = new MemoryStore();
@@ -252,4 +346,22 @@ test("bounded pagination retains the sixth page across worker restarts", async (
   await restarted.tick();
   assert.deepEqual(seen, [undefined, "1", "2", "3", "4", "5", "6"]);
   assert.deepEqual(store.state, { after: 970 });
+});
+
+test("multiple detected collections cannot trigger multiple pings; restart preserves the send interval", async () => {
+  const store = new MemoryStore();
+  const second = { ...event, slug: "second", contract: `0x${"c".repeat(40)}` };
+  let sends = 0;
+  const provider = {
+    async events() { return { events: [event, second] }; },
+    async enrich(events: MintEvent[]) { return { ...alert, ...events[0], wallets: [wallet], name: "Example" }; },
+  };
+  const first = new MintPoller(provider, store, async () => { sends++; return "id"; }, logger, () => 1000);
+  await first.tick();
+  const restarted = new MintPoller(provider, store, async () => { sends++; return "id"; }, logger, () => 1000);
+  await restarted.tick();
+  assert.equal(sends, 1);
+  store.cooling = false;
+  await restarted.tick();
+  assert.equal(sends, 2);
 });

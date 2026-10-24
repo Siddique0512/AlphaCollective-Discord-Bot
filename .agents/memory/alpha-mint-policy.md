@@ -7,8 +7,16 @@ The user wants OpenSea-backed mint discovery for Ethereum, Robinhood Chain and
 Ink. In their words: “don't send any suspicious mint that only have 2-3 offers
 and also don't send when the trading is disabled”.
 
-**Why:** The user specified these exclusions to avoid low-activity and
-non-tradable alerts. Offer counts alone are not evidence a collection is safe.
+Mint alerts must wait a random 15–30 minutes between sends, with persistent
+24-hour collection duplicate protection. Do not display the collection contract
+or “One alert per collection/network” footer text. Wallet history must be
+verifiable, otherwise display “Insufficient wallet history”. Exclude known rugged
+and inactive projects, and skip alerts when reliable recent activity data is
+unavailable.
+
+**Why:** The user specified these exclusions and pacing rules to reduce spam and
+avoid low-activity, misleading or non-tradable alerts. Offer counts alone are not
+evidence a collection is safe.
 
 **How to apply:** Preserve these exclusions when changing detection providers or
 eligibility rules. Never describe passing the offer threshold as scam screening

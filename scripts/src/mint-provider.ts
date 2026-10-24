@@ -1,3 +1,5 @@
+import { mintActivityPolicy, type MintActivityPolicy, type WalletHistory } from "./mint-policy";
+
 // OpenSea REST v2 only. Remote metadata is never fetched as an arbitrary URL.
 export const mintNetworks = ["ethereum", "robinhood", "ink"] as const;
 export const mintChannelId = "1556955145198116884";
@@ -48,13 +50,17 @@ export interface MintAlert {
   wallets: string[]; observedMints: number; activeOffers: number;
   openseaUrl: string; mintUrl?: string; twitterUrl?: string; logoUrl?: string;
   tier?: string; floor?: string; progress?: string;
+  activity?: { window: string; sales: number; volume: number; symbol: string };
+  walletHistory?: Record<string, WalletHistory>;
+  deliveryId?: string;
 }
 export class OpenSeaError extends Error {
   constructor(public readonly status: number) { super(`OpenSea HTTP ${status}`); }
 }
 export class OpenSeaMintProvider {
   constructor(private readonly key: string,
-    private readonly request: typeof fetch = fetch) {}
+    private readonly request: typeof fetch = fetch,
+    private readonly policy: MintActivityPolicy = mintActivityPolicy()) {}
 
   async get(path: string, signal?: AbortSignal): Promise<RecordValue> {
     // Never put an API key or response body into an exception.
@@ -90,6 +96,8 @@ export class OpenSeaMintProvider {
   async enrich(events: MintEvent[], signal?: AbortSignal): Promise<MintAlert | undefined> {
     const event = events[0];
     if (!event) return;
+    if (this.policy.blockedCollections.has(event.slug.toLowerCase()) ||
+        this.policy.blockedCollections.has(`${event.chain}:${event.contract}`.toLowerCase())) return;
     const slug = encodeURIComponent(event.slug);
     const collection = await this.get(`/collections/${slug}`, signal);
     if (collection.is_disabled !== false || collection.is_nsfw !== false ||
@@ -102,6 +110,28 @@ export class OpenSeaMintProvider {
     const openseaUrl = httpsUrl(collection.opensea_url, "opensea.io");
     const name = text(collection.name);
     if (!openseaUrl || !name) return;
+    // OpenSea's positive disabled flag is mandatory above. Honor additional
+    // explicit warnings if present, but never infer "rug free" from their absence.
+    if (collection.is_suspicious === true || collection.is_rugged === true) return;
+    // Recent interval statistics are required, not optional enrichment. Lifetime
+    // volume, a floor price, and offers alone cannot establish recent trading.
+    let statsResponse: RecordValue;
+    try {
+      statsResponse = await this.get(`/collections/${slug}/stats`, signal);
+    } catch (error) {
+      if (error instanceof OpenSeaError && error.status === 404) return;
+      throw error;
+    }
+    const intervals = list(statsResponse.intervals).map(object)
+      .filter(item => item.interval === this.policy.window);
+    if (intervals.length !== 1) return;
+    const recent = intervals[0]!;
+    const symbol = text(recent.volume_symbol)?.toUpperCase();
+    const threshold = symbol ? this.policy.minVolume[symbol] : undefined;
+    if (typeof recent.sales !== "number" || !Number.isSafeInteger(recent.sales) ||
+        recent.sales < this.policy.minSales ||
+        typeof recent.volume !== "number" || !Number.isFinite(recent.volume) ||
+        !symbol || threshold === undefined || recent.volume < threshold) return;
 
     // Count unique, currently active EVM offers on this network. Fail closed if
     // OpenSea omits the status, identity, expiry, or remaining quantity.
@@ -127,24 +157,24 @@ export class OpenSeaMintProvider {
         }
       }
       next = text(result.next);
-      if (hashes.size >= 4 || !next) break;
+      if (hashes.size >= this.policy.minOffers || !next) break;
     }
-    if (hashes.size < 4) return;
+    if (hashes.size < this.policy.minOffers) return;
     const alert: MintAlert = { chain: event.chain, slug: event.slug,
       contract: event.contract, name, timestamp: Math.max(...events.map(e => e.timestamp)),
       wallets: [...new Set(events.map(e => e.wallet))], observedMints: events.length,
-      activeOffers: hashes.size, openseaUrl, logoUrl: httpsUrl(collection.image_url) };
+      activeOffers: hashes.size, openseaUrl, logoUrl: httpsUrl(collection.image_url),
+      activity: { window: this.policy.window, sales: recent.sales,
+        volume: recent.volume, symbol } };
     const twitter = text(collection.twitter_username)?.replace(/^@/, "");
     if (twitter && /^[a-z0-9_]{1,15}$/i.test(twitter)) alert.twitterUrl = `https://x.com/${twitter}`;
     // Optional enrichment must not invent a zero floor or a supply cap.
-    try {
-      const stats = object((await this.get(`/collections/${slug}/stats`, signal)).total);
+    {
+      const stats = object(statsResponse.total);
       if (typeof stats.floor_price === "number" && Number.isFinite(stats.floor_price) &&
           stats.floor_price > 0 && text(stats.floor_price_symbol)) {
         alert.floor = `${stats.floor_price} ${String(stats.floor_price_symbol).slice(0, 20)}`;
       }
-    } catch (error) {
-      if (!(error instanceof OpenSeaError && error.status === 404)) throw error;
     }
     try {
       const drop = await this.get(`/drops/${slug}`, signal);

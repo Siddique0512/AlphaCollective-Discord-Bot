@@ -28,6 +28,9 @@ export class MintPoller {
   }
   async stop() { this.abort.abort(); await this.running?.catch(() => {}); }
   private async poll() {
+    // Do not consume events while cooling down. On resumption stale events are
+    // skipped and only fresh, re-enriched candidates can trigger a new ping.
+    if (!await this.store.ready()) return;
     let cursor = await this.store.cursor(this.now());
     // Fixed upper bound and durable page cursor: bounded work without skipping
     // unprocessed pages. Overlap accommodates delayed indexing at boundaries.
@@ -74,6 +77,9 @@ export class MintPoller {
           this.logger.error({ chain: alert.chain, collection: alert.slug },
             "Mint alert delivery uncertain; automatic resend suppressed. Check channel before manual recovery.");
         }
+        // At most one attempted send per tick; the durable store enforces the
+        // random 15–30 minute interval across ticks and restarts.
+        return;
       }
       for (const [key, expiry] of this.rejected) {
         if (expiry <= this.now()) this.rejected.delete(key);
@@ -120,7 +126,7 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
   await store.initialize();
   const send = async (alert: MintAlert) => {
     const channel = await destination();
-    const nonce = createHash("sha256").update(`${guildId}:${alert.chain}:${alert.contract}`)
+    const nonce = createHash("sha256").update(`${guildId}:${alert.deliveryId}`)
       .digest("hex").slice(0, 24);
     const message = await channel.send({ ...buildMintAlert(alert), nonce, enforceNonce: true });
     return message.id;

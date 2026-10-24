@@ -24,8 +24,43 @@ a scam detector, liquidity guarantee, or proof offers can still be filled at the
 instant the user trades. OpenSea can lag chain state; eligibility is a snapshot.
 Offer status is OpenSea's status, not independent on-chain simulation.
 
+Recent market activity is mandatory. Require exactly one matching OpenSea stats
+interval with finite volume in a configured currency and a whole-number sale
+count above the configured minimum. Missing/404 stats, unsupported currencies,
+missing intervals, negligible volume and low sales suppress the alert. Upstream
+errors stop that poll rather than bypassing the checks. No lifetime volume is
+used as a substitute for recent activity.
+
+Default thresholds (no environment changes are required):
+
+| Optional setting | Default |
+| --- | --- |
+| `ALPHA_MINT_ACTIVITY_WINDOW` | `one_day` (24h); also supports `one_hour` |
+| `ALPHA_MINT_MIN_SALES` | `5` sales in that interval |
+| `ALPHA_MINT_MIN_ACTIVE_OFFERS` | `4` (cannot be below 4) |
+| `ALPHA_MINT_MIN_VOLUME_JSON` | `{"ETH":0.1,"WETH":0.1,"USDC":100,"USDT":100,"USDG":100}` |
+| `ALPHA_MINT_BLOCKED_COLLECTIONS` | Empty; comma-separated collection slugs or `chain:0xcontract` |
+
+Volume thresholds are in the API-reported currency, not converted dollar
+estimates. Changing to a one-hour window uses the same configured minimums;
+adjust them deliberately if needed. Invalid configuration disables this optional
+worker rather than silently reducing its thresholds. Known rugged projects can
+be excluded with the blocklist. Explicit suspicious/rugged flags, if supplied,
+also suppress alerts, but OpenSea does **not** guarantee these fields or provide
+a complete rug registry. Market activity can be manipulated, including wash
+trades; these checks cannot certify a project is rug-free. No separate verified
+rug-intelligence feed is currently connected.
+
 Wallet counts and addresses describe events in the processed batch, not all
 wallets ever minting, verified “smart wallets”, wallet quality, or a success rate.
+Each displayed wallet links to the appropriate Ethereum, Ink or Robinhood Chain
+explorer. The embed supports sourced tracking names and historical metrics, but
+no reliable wallet-performance provider is currently connected. Consequently
+real alerts show **Insufficient wallet history**, not invented wins, profits or
+scam-exposure statistics. A source URL and valid metrics are required to display
+history; OpenSea mint activity alone does not establish profitability.
+The collection contract is no longer displayed. The footer contains only
+AlphaCollective branding and OpenSea attribution, alongside the timestamp.
 Only report a positive floor with its API-supplied currency symbol.
 Supply progress and stage/tier come only from a matching live OpenSea drop.
 Collection `total_supply` alone is NOT a maximum supply.
@@ -47,21 +82,38 @@ Discord members' notification preferences may still suppress push notifications.
 
 ## Duplicate protection, persistence and recovery
 
-Two additive tables, `alpha_mint_alert_state` and `alpha_mint_alerts`, are created
-only when the enabled gateway initializes this feature. No economy tables are
-altered, seeded, reset or deleted. Include the two new tables in future backups.
-The production change takes effect only on an approved republish.
+Existing `alpha_mint_alert_state` and `alpha_mint_alerts` records remain intact.
+Two additional tables, `alpha_mint_delivery_history` (append-only attempts) and
+`alpha_mint_send_cooldown` (per-server send schedule), are created only when the
+enabled gateway initializes the updated worker. No economy tables are altered,
+seeded, reset or deleted. Include all four alert tables in future backups. The
+production change takes effect only on an approved republish.
 
-There is one lifetime alert per **guild + network + collection contract**.
-Different tokens from the same collection do not cause repeated role pings.
-The database unique key reserves the alert before sending. The Discord send also
-uses a deterministic nonce with enforceNonce.
+Every successful alert blocks the same collection for **24 hours**, including
+different contracts/networks sharing the same OpenSea collection slug. Contract
+identity is also checked, preventing a slug rename from bypassing protection on
+the same chain. Both legacy records and new history are consulted; records are
+never deleted to permit a repeat. A repeat is possible after 24h only if a
+**fresh mint event** passes all current eligibility checks.
+
+Each send reserves one server-wide slot with a cryptographically random
+**900–1800 second** cooldown in an atomic SQL statement. It applies across all
+collections and chains, survives restarts and is measured again from successful
+delivery. Concurrent claim attempts cannot reserve another unexpired slot.
+Only one alert is attempted per poll. The one-minute polling interval may make
+delivery later than its scheduled eligibility time, never earlier. Polling pauses
+during cooldown: this intentionally drops old mints rather than building a
+backlog of stale pings. Existing recent legacy sends use a conservative 30-minute
+initial gap on upgrade. Each appended delivery gets its own Discord nonce with
+enforceNonce, allowing legitimate alerts on later days.
 
 Discord and PostgreSQL cannot share a transaction. A crash after reservation,
 an ambiguous send, or failed delivery leaves `sending`/`uncertain`, suppressing
 automatic retries to prioritize avoiding duplicate pings. An operator must inspect
 the channel and the saved payload/message ID before any deliberate manual retry.
 No automatic deletion of alert records or resend command is provided.
+Ambiguous claims remain blocked even beyond 24h until manually reviewed; 24h is
+a minimum duplicate-protection period, not permission to retry uncertain sends.
 
 The poller runs once a minute with no overlapping ticks. The fixed time window and
 page cursor survive restart. It processes up to five pages per tick and resumes
