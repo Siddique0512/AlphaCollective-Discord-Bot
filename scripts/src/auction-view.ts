@@ -236,13 +236,22 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
         { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
         { name: "Top Bids", value: topBids.map((bid, index) =>
           `${index + 1}. <@${bid.userId}> — ${bid.amount.toLocaleString()} Alpha$`).join("\n") || "No valid bids." },
+        ...(slice.length ? [{ name: "Private Wallet Collection",
+          value: "Winners: click **My Winning Bid**, then **Submit Wallet** privately. Authorized staff: use **Winner Wallet** for private fulfillment details." }] : []),
       )
       .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
     const image = savedAuctionImageUrl(auction.imageUrl);
     if (image) embed.setImage(image);
     // Mention entities render in the embed; only these winners may be pinged in content.
     const content = slice.length ? `Congratulations ${slice.map(bid => `<@${bid.userId}>`).join(" ")}!` : undefined;
-    return { content, embeds: [embed], components: [],
+    return { content, embeds: [embed], components: slice.length ? [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:winner-details:${auction.id}`)
+          .setLabel("My Winning Bid").setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:winner-wallets:${auction.id}`)
+          .setLabel("Winner Wallet").setStyle(ButtonStyle.Secondary),
+      ),
+    ] : [],
       allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
   });
 }

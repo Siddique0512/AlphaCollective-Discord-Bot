@@ -71,7 +71,10 @@ test("100 winners fit four bounded pages with banner, bid, auction name and winn
     assert.equal(page.allowedMentions.users.length, 25);
     assert.deepEqual(page.allowedMentions.parse, []);
     assert.ok(!JSON.stringify(page).includes("wallet_ciphertext"));
-    assert.deepEqual(page.components, []);
+    assert.deepEqual(page.components[0]?.components.map(button => {
+      const data = button.toJSON(); return "label" in data ? data.label : undefined;
+    }),
+      ["My Winning Bid", "Winner Wallet"]);
     assert.ok(!JSON.stringify(page).includes("Provide Wallet"));
     assert.ok(!embed.fields?.some(field => field.name === "Required Receiving Wallet"));
   }

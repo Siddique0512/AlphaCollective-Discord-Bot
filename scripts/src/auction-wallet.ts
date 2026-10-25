@@ -62,7 +62,7 @@ export function validateAuctionWallet(network: string, input: string): AuctionWa
 
 function walletKey(secret = process.env.SESSION_SECRET) {
   if (!secret || secret.length < 32) {
-    throw new WalletError("Secure wallet storage is unavailable. Staff must check SESSION_SECRET before accepting bids.");
+    throw new WalletError("Secure wallet storage is unavailable. Staff must check SESSION_SECRET before accepting wallet submissions.");
   }
   return Buffer.from(hkdfSync("sha256", secret, "AlphaCollective", "auction-wallet-v1", 32));
 }

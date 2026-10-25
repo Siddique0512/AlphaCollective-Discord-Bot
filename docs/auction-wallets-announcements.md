@@ -2,19 +2,32 @@
 
 ## Behavior
 
-Bid → private network choice (EVM / Solana / BTC mainnet) → required bid and
-“Your EVM, Solana, or BTC address” fields. Nothing is reserved until both inputs
-validate and the existing auction/balance checks succeed. EVM checksums,
+Bid → amount-only modal → existing auction/balance checks and fund reservation.
+No wallet is requested, validated, or saved while bidding.
+
+After settlement, **My Winning Bid** on the winner announcement opens a private
+response containing **Submit Wallet**. Winners can also use **Show My Bid** on
+the original auction message. Submit Wallet → private network choice
+(EVM / Solana / BTC mainnet) → required “Your EVM, Solana, or BTC address” field.
+Both button clicks and form submission recheck the authenticated member's
+winning bid and the correct completed auction. EVM checksums,
 Solana base58/32-byte keys, and Bitcoin mainnet Base58Check/SegWit/Taproot are
 validated. This is format validation, **not proof of wallet ownership**.
 Never enter a seed phrase or private key.
 
 Addresses are authenticated-encrypted at rest, bound to guild, auction and
-member. They are never included in public embeds or winner posts. Authorized
-Manage Server staff can retrieve winners' addresses through **Entries → Staff
-Results / Wallets**, in a private attachment. This is permission-checked server-side
-and is not a slash command. Legacy bids with no wallet remain valid and are
-identified as “No wallet recorded”; do not invalidate or reset them.
+member. They are never included in public embeds or winner posts. The public
+**Winner Wallet** button is usable only by authorized Manage Server staff and
+returns networks and addresses ephemerally, paginated for multiple winners.
+Discord cannot hide individual public buttons by role; permission is enforced
+on the server for every click. Winners cannot retrieve wallet lists through it
+unless they also have staff permission.
+
+The existing **Entries → Staff Results / Wallets** private attachment is retained.
+Missing wallets show “No wallet has been submitted yet.” Existing encrypted
+wallets are preserved. Repeated submissions cannot overwrite a stored wallet;
+contact staff if an address needs correcting. A wallet submission and its audit
+event commit atomically without changing balances, bids, or settlement.
 
 **Keep SESSION_SECRET unchanged and backed up securely.** It must be at least
 32 characters and available in the gateway environment. Changing it without a
@@ -37,19 +50,21 @@ A read-only production inspection on 2026-10-25 found both wallet columns and
 the outbox absent. Do not treat passing tests with prepared temporary tables as
 evidence that production has been migrated.
 
-The network button opens a modal without reading or changing balances. The
-submitted amount and wallet are then validated before a transaction locks the
-auction, reserves funds, saves the encrypted wallet/bid, and records the bid
-event. Missing wallet columns now produce a specific setup-required error after
-rollback; the application must never bypass encryption or accept walletless bids.
+The bid button opens an amount-only modal without changing balances. A valid
+amount then enters a transaction that locks the auction, reserves funds, saves
+the bid, and records its event. Wallet collection is a separate, winner-only
+transaction after settlement; it cannot affect bidding or rewards. Missing
+schema must never trigger automatic DDL or unencrypted wallet storage.
 
 All financial database operations succeed or roll back together. Public message
 refresh and private confirmation happen after commit and are separate Discord
 operations: their failure must not be reported as "no balance changes." Check
 **Show My Bid** rather than blindly retrying when delivery is uncertain.
 
-The migration has **not been run on development or production**. Apply it only
-to the approved target after backup/schema review, before publishing this code.
+The pending wallet/outbox migration has **not been run here**. Production schema
+changes must use the reviewed Replit Publish schema-diff flow after explicit
+approval and backup/schema review, never startup DDL or custom production
+migration scripts. Do not copy development data over live production records.
 Do not run a broad Drizzle push: this project's schema-diff safety guidance
 documents unrelated key/sequence drift.
 
@@ -67,10 +82,11 @@ The existing maintenance loop sends pending announcements to channel
 Winners are mentioned using `<@USER_ID>` and only those users may be pinged.
 Other auction/entries mentions render without adding notification spam.
 The announcement includes the saved title/banner, winning amounts and top valid bids.
-Wallets are collected only on the bidding amount form, before accepting the bid.
-There is no winner-only **Provide Wallet** button or post-win wallet update flow.
-Old buttons and already-open post-win forms receive a private rejection without
-changing stored wallets. Automatic settlement and delivery behavior is unchanged.
+Wallets are collected only after winning, through private responses and forms.
+Old bid-network buttons now open an amount-only modal. Already-open legacy bid
+forms ignore wallet fields and accept only the amount. Winner forms always
+recheck eligibility, including if their custom IDs were forged.
+Automatic settlement, delivery deduplication, saved banners, and channel are unchanged.
 Up to 100 winners are delivered as four bounded pages, with progress persisted
 per page. The next page is sent on a later maintenance tick.
 

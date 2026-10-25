@@ -19,16 +19,10 @@ import {
   getOpenAuctionsDue,
   getTreasuryBalance,
   getTreasuryHistory,
-  placeAuctionBid as placeBidWithWallet,
+  placeAuctionBid,
   settleAuction,
 } from "./auction-service";
 import { buildAuctionResultsMessage } from "./auction-view";
-
-function placeAuctionBid(guildId: string, auctionId: number, userId: string, amount: number) {
-  return placeBidWithWallet(guildId, auctionId, userId, amount, {
-    network: "evm", address: "0x52908400098527886E0F7030069857D2E4169EE7",
-  });
-}
 
 test("auction workflow reserves bids, refunds losers, and settles winners once", async () => {
   const guildId = `auction-test-${randomUUID()}`;

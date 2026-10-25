@@ -20,8 +20,6 @@ import {
   type AlphaAuctionBid,
 } from "@workspace/db";
 import { splitWinningBid } from "./auction-domain";
-import { encryptAuctionWallet, validateAuctionWallet, walletContext, WalletError,
-  type AuctionWallet } from "./auction-wallet";
 
 export const auctionWinnersChannelId = "1563771405957337198";
 
@@ -35,12 +33,12 @@ export class AuctionError extends Error {
 export class AuctionWalletStorageError extends AuctionError {
   readonly code = "AUCTION_WALLET_SCHEMA_REQUIRED";
   constructor() {
-    super("Auction wallet storage is not ready. The bot owner must approve and apply the pending auction wallet migration before bidding can work. No bid was placed.");
+    super("Auction wallet storage is not ready. The bot owner must approve the pending schema update. No wallet was saved.");
     this.name = "AuctionWalletStorageError";
   }
 }
 
-function missingWalletColumns(error: unknown) {
+export function missingWalletColumns(error: unknown) {
   let cause = error;
   for (let depth = 0; depth < 5 && cause && typeof cause === "object"; depth++) {
     const detail = cause as { code?: unknown; message?: unknown; cause?: unknown };
@@ -258,21 +256,9 @@ export async function placeAuctionBid(
   auctionId: number,
   userId: string,
   amount: number,
-  wallet?: AuctionWallet,
   database: Pick<typeof db, "transaction"> = db,
 ) {
   assertWholePositive(amount, "Bid");
-  let walletCiphertext: string;
-  let walletNetwork: AuctionWallet["network"];
-  try {
-    if (!wallet) throw new WalletError("A wallet is required. Click Bid again and choose your wallet network.");
-    const valid = validateAuctionWallet(wallet.network, wallet.address);
-    walletNetwork = valid.network;
-    walletCiphertext = encryptAuctionWallet(valid, walletContext(guildId, auctionId, userId));
-  } catch (error) {
-    if (error instanceof WalletError) throw new AuctionError(error.message);
-    throw error;
-  }
 
   return database.transaction(async (tx) => {
     const [auction] = await tx
@@ -368,13 +354,11 @@ export async function placeAuctionBid(
         auctionId,
         userId,
         amount,
-        walletNetwork,
-        walletCiphertext,
         status: "active",
       })
       .onConflictDoUpdate({
         target: [alphaAuctionBidsTable.auctionId, alphaAuctionBidsTable.userId],
-        set: { amount, walletNetwork, walletCiphertext,
+        set: { amount,
           status: "active", settledAt: null, updatedAt: new Date() },
       })
       .returning();
@@ -388,8 +372,7 @@ export async function placeAuctionBid(
     });
     return bid;
   }).catch(error => {
-    // The transaction has already rolled back; never fall back to an
-    // unencrypted wallet or accept a bid without its required wallet.
+    // Pending schema changes still require explicit approval; never auto-migrate.
     if (missingWalletColumns(error)) throw new AuctionWalletStorageError();
     throw error;
   });

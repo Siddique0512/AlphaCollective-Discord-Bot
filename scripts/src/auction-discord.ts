@@ -29,8 +29,9 @@ import {
   settleAuction,
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
-import { buildBidModal, buildWalletNetworkMessage } from "./auction-bid-form";
-import { decryptAuctionWallet, validateAuctionWallet, walletContext, WalletError } from "./auction-wallet";
+import { buildBidModal, buildPrivateSubmitWalletButton } from "./auction-bid-form";
+import { handleWinnerWalletButton, handleWinnerWalletModal } from "./auction-winner-wallet-discord";
+import { decryptAuctionWallet, walletContext, WalletError } from "./auction-wallet";
 import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
 import { resolveSavedAuctionImage, sendWithOptionalAuctionImage } from "./auction-image";
 import {
@@ -162,6 +163,8 @@ async function sendError(
       ? error.message
       : diagnostic.stage === "bid-network-modal"
         ? "The bidding form could not be opened. No bid was placed. Please try opening Bid again."
+        : diagnostic.stage?.startsWith("winner-wallet")
+          ? "The wallet action could not be confirmed. Open My Winning Bid to check your submission status, or ask authorized staff for help."
         : "The auction action could not be confirmed. Check Show My Bid and your balance before retrying.";
   const reply = { content, flags: MessageFlags.Ephemeral as const };
   if (interaction.deferred) {
@@ -368,7 +371,7 @@ async function showStaffResults(
       files: auction.status === "completed" ? [new AttachmentBuilder(Buffer.from(
         ["Wallets are private: share only with authorized prize fulfillment staff.",
           ...allBids.filter(bid => bid.status === "won").map(bid => {
-            if (!bid.walletCiphertext) return `${bid.userId}: No wallet recorded (legacy bid).`;
+            if (!bid.walletCiphertext) return `${bid.userId}: No wallet has been submitted yet.`;
             try {
               const wallet = decryptAuctionWallet(bid.walletCiphertext,
                 walletContext(guildId, auctionId, bid.userId));
@@ -417,15 +420,20 @@ export async function handleAuctionButton(
   guildId: string,
   logger: Logger,
 ) {
-  if (await rejectRetiredWinnerWallet(interaction)) return;
+  try {
+    if (await handleWinnerWalletButton(interaction, guildId)) return;
+  } catch (error) {
+    await sendError(interaction, error, logger, { stage: "winner-wallet-button" });
+    return;
+  }
   const walletMatch = new RegExp(`^${auctionButtonPrefix}:bid-wallet:(evm|solana|btc):(\\d+)$`)
     .exec(interaction.customId);
   if (walletMatch) {
     try {
       if (interaction.guildId !== guildId) throw new AuctionError("Auctions are only available in the configured server.");
-      const network = walletMatch[1] as "evm" | "solana" | "btc";
       const auctionId = auctionIdFromInteraction(interaction);
-      await interaction.showModal(buildBidModal(auctionId, network));
+      // Old network buttons remain usable, but now open an amount-only form.
+      await interaction.showModal(buildBidModal(auctionId));
     } catch (error) {
       await sendError(interaction, error, logger, { stage: "bid-network-modal", network: walletMatch[1] });
     }
@@ -488,7 +496,7 @@ export async function handleAuctionButton(
   const auctionId = Number(match[2]);
   try {
     if (action === "bid") {
-      await interaction.reply({ ...buildWalletNetworkMessage(auctionId), flags: MessageFlags.Ephemeral });
+      await interaction.showModal(buildBidModal(auctionIdFromInteraction(interaction)));
       return;
     }
 
@@ -530,6 +538,8 @@ export async function handleAuctionButton(
           embeds: bid.status === "won" ? [buildWinningBidDetails({
             ...auction, imageUrl: await resolveSavedAuctionImage(auction.imageUrl) ?? null,
           }, bid)] : [],
+          components: bid.status === "won" && !bid.walletCiphertext
+            ? [buildPrivateSubmitWalletButton(auctionId)] : [],
           allowedMentions: { parse: [] },
         }, value => interaction.editReply(value));
       }
@@ -567,7 +577,13 @@ export async function handleAuctionModal(
     refresh: auctionId => updateAuctionMessage(client, guildId, auctionId),
   },
 ) {
-  if (await rejectRetiredWinnerWallet(interaction)) return;
+  try {
+    if (await handleWinnerWalletModal(interaction, guildId)) return;
+  } catch (error) {
+    await sendError(interaction, error instanceof WalletError ? new AuctionError(error.message) : error,
+      logger, { stage: "winner-wallet-submit" });
+    return;
+  }
   const match = new RegExp(
     `^${auctionButtonPrefix}:submit:(?:(evm|solana|btc):)?(\\d+)$`,
   ).exec(interaction.customId);
@@ -584,8 +600,6 @@ export async function handleAuctionModal(
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const auctionId = auctionIdFromInteraction(interaction);
-    if (!match[1]) throw new AuctionError("This bid form is outdated. Click Bid again to provide your required wallet.");
-    const wallet = validateAuctionWallet(match[1], interaction.fields.getTextInputValue("wallet"));
     const amountText = interaction.fields.getTextInputValue("amount").trim();
     const amount = Number(amountText);
     if (
@@ -607,7 +621,6 @@ export async function handleAuctionModal(
       auctionId,
       interaction.user.id,
       amount,
-      wallet,
     );
     committedBid = { amount: bid.amount, auctionId };
     let refreshFailed = false;
@@ -618,7 +631,7 @@ export async function handleAuctionModal(
       logger.warn({ err: error, auctionId }, "Bid committed; public auction message refresh failed.");
     }
     await interaction.editReply({
-      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid and wallet were saved for auction #${auctionId}; your bid is reserved. Use **Cancel Bid** to withdraw it before the auction ends.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
+      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid was saved for auction #${auctionId}; your bid is reserved. Winners submit their wallets privately after settlement. Use **Cancel Bid** to withdraw it before the auction ends.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
     });
   } catch (error) {
     if (committedBid) {
@@ -627,24 +640,13 @@ export async function handleAuctionModal(
       logger.warn({ err: error, auctionId: committedBid.auctionId },
         "Bid committed; private confirmation could not be delivered.");
       await interaction.editReply({
-        content: `Your **${committedBid.amount.toLocaleString()} Alpha$** bid and wallet were saved for auction #${committedBid.auctionId}. Check **Show My Bid** before retrying.`,
+        content: `Your **${committedBid.amount.toLocaleString()} Alpha$** bid was saved for auction #${committedBid.auctionId}. Check **Show My Bid** before retrying.`,
       }).catch(() => undefined);
       return;
     }
     await sendError(interaction, error instanceof WalletError ? new AuctionError(error.message) : error,
       logger, { stage: "bid-submit", network: match[1] });
   }
-}
-
-// Old Discord messages/forms can outlive a release. Reject them without reading
-// or changing any saved wallet, balance, bid or auction.
-async function rejectRetiredWinnerWallet(interaction: ButtonInteraction | ModalSubmitInteraction) {
-  if (!/^alpha-auction:winner-(?:wallet|network|submit):/.test(interaction.customId)) return false;
-  await interaction.reply({
-    content: "Post-win wallet collection is no longer available. A valid receiving wallet is required on the bid amount form before a bid can be accepted.",
-    flags: MessageFlags.Ephemeral,
-  });
-  return true;
 }
 
 export function startAuctionMaintenance(

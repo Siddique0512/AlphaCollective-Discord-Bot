@@ -3,17 +3,17 @@ name: Auction wallet protection
 description: Privacy, legacy-bid compatibility and encryption-key continuity for receiving wallets
 ---
 
-Require a validated EVM/Solana/BTC receiving address on the same private form as
-the bid amount, before accepting every new bid. Do not add winner-only wallet
-buttons or post-win collection/update flows. Do not invalidate existing
-bids simply because they predate mandatory wallet collection. Keep addresses out
-of public auction and winner embeds; authorized fulfillment staff can retrieve
-them privately.
+Do not request wallets while bidding. After settlement, the winner must be able
+to open a private Submit Wallet button and validate an EVM/Solana/BTC address.
+Add a Winner Wallet button to winner announcements; only authorized staff may
+retrieve networks and addresses, and only ephemerally. Recheck the settled
+winner and guild/auction/member association on every submission. Keep addresses
+out of public auction and winner embeds. Preserve existing bids and encrypted
+wallets rather than clearing or inventing addresses.
 
-**Why:** The user explicitly corrected post-win collection to mandatory bid-time
-collection, while preserving existing bids,
-balances and auction behavior. Publishing wallet-to-member associations is not
-necessary for public winner announcements.
+**Why:** The user explicitly changed the requirement back to post-win private
+collection and staff-only retrieval, superseding mandatory bid-time collection.
+Publishing wallet-to-member associations is not necessary for winner announcements.
 
 **How to apply:** Preserve legacy awards without inventing addresses. Format
 validation is not proof that a member controls a wallet. Never request private

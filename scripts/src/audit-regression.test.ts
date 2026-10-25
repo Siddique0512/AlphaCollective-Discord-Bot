@@ -9,7 +9,7 @@ import {
   alphaBalanceTransactionsTable, alphaRaidsTable, alphaTreasuriesTable,
   alphaTreasuryTransactionsTable, db, pool,
 } from "@workspace/db";
-import { createAuction, placeAuctionBid as placeBidWithWallet, cancelAuctionBid, settleAuction } from "./auction-service";
+import { createAuction, placeAuctionBid, cancelAuctionBid, settleAuction } from "./auction-service";
 import { approveRaidSubmission, createRaid, editRaid, endExpiredRaids, getRaid, listRaidEntries, submitRaidProof, type RaidTask } from "./raid-service";
 import { adjustAlphaBalance, handleOwnerBalanceCommand, maxAlphaBalance } from "./owner-balance-commands";
 import { handleRaidDecisionButton, handleRaidRejectModal } from "./raid-discord";
@@ -17,12 +17,6 @@ import { buildActiveRaidsMessage, raidButtonPrefix } from "./raid-view";
 import { serializeBotError } from "./bot-logging";
 
 after(async () => pool.end());
-
-function placeAuctionBid(guildId: string, auctionId: number, userId: string, amount: number) {
-  return placeBidWithWallet(guildId, auctionId, userId, amount, {
-    network: "evm", address: "0x52908400098527886E0F7030069857D2E4169EE7",
-  });
-}
 
 async function fixture(run: (guildId: string) => Promise<void>) {
   const guildId = `audit-test-${randomUUID()}`;
