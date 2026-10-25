@@ -13,11 +13,17 @@ function validAuctionId(id: number) {
 export async function getOwnWinningBid(guildId: string, auctionId: number, userId: string,
   database: Pick<typeof db, "select"> = db) {
   validAuctionId(auctionId);
-  const [record] = await database.select({ auction: auctions, bid: bids }).from(bids)
-    .innerJoin(auctions, eq(auctions.id, bids.auctionId)).where(and(
-      eq(auctions.guildId, guildId), eq(auctions.id, auctionId),
-      eq(auctions.status, "completed"), eq(bids.userId, userId), eq(bids.status, "won"),
-    )).limit(1);
+  let record;
+  try {
+    [record] = await database.select({ auction: auctions, bid: bids }).from(bids)
+      .innerJoin(auctions, eq(auctions.id, bids.auctionId)).where(and(
+        eq(auctions.guildId, guildId), eq(auctions.id, auctionId),
+        eq(auctions.status, "completed"), eq(bids.userId, userId), eq(bids.status, "won"),
+      )).limit(1);
+  } catch (error) {
+    if (missingWalletColumns(error)) throw new AuctionWalletStorageError();
+    throw error;
+  }
   if (!record) throw new AuctionError("Only a winner of this completed auction can submit a wallet or view their winning bid.");
   return record;
 }
@@ -62,9 +68,15 @@ export async function getWinnerWallets(guildId: string, auctionId: number, autho
     eq(auctions.id, auctionId), eq(auctions.guildId, guildId),
   )).limit(1);
   if (!auction || auction.status !== "completed") throw new AuctionError("Completed auction was not found.");
-  const winners = await database.select().from(bids).where(and(
-    eq(bids.auctionId, auctionId), eq(bids.status, "won"),
-  )).orderBy(desc(bids.amount), asc(bids.userId));
+  let winners;
+  try {
+    winners = await database.select().from(bids).where(and(
+      eq(bids.auctionId, auctionId), eq(bids.status, "won"),
+    )).orderBy(desc(bids.amount), asc(bids.userId));
+  } catch (error) {
+    if (missingWalletColumns(error)) throw new AuctionWalletStorageError();
+    throw error;
+  }
   return { auction, winners: winners.map(bid => {
     if (!bid.walletCiphertext) return { userId: bid.userId, wallet: null, unavailable: false };
     try {

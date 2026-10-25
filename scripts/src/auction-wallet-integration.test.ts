@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool, alphaAuctionsTable, alphaAuctionBidsTable, alphaBalancesTable,
   alphaTreasuriesTable, alphaTreasuryTransactionsTable, alphaAuctionAnnouncementsTable } from "@workspace/db";
-import { placeAuctionBid, settleAuction, getOpenAuctionsDue } from "./auction-service";
+import { cancelAuctionBid, placeAuctionBid, settleAuction, getOpenAuctionsDue } from "./auction-service";
 import { decryptAuctionWallet, walletContext } from "./auction-wallet";
 import { PostgresAuctionOutbox, dispatchAuctionAnnouncements } from "./auction-announcements";
 import { resolveSavedAuctionImage } from "./auction-image";
@@ -52,28 +52,61 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
         { guildId: "isolated", userId: "winner", balance: 500 },
         { guildId: "isolated", userId: "loser", balance: 500 },
       ]);
-      const balancesBeforeInvalid = await tx.select().from(alphaBalancesTable);
       const validWallets = [
         wallet, { network: "solana" as const, address: "So11111111111111111111111111111111111111112" },
         { network: "btc" as const, address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa" },
       ];
-      // Reproduce the read-only-confirmed production mismatch, only in TEMP tables.
+      // Reproduce the schema mismatch in TEMP tables. Core bidding, refunds,
+      // settlement, and ordinary results must work without the optional wallet
+      // columns; only wallet reads/submissions should require them.
       await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bids
         DROP COLUMN wallet_network, DROP COLUMN wallet_ciphertext`));
-      await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, tx),
-        /wallet storage is not ready/i);
-      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeInvalid);
+      const legacyBid = await placeAuctionBid("isolated", auction.id, "winner", 100, tx);
+      assert.equal(legacyBid.walletCiphertext, null);
+      assert.equal((await tx.select().from(alphaBalancesTable)
+        .where(eq(alphaBalancesTable.userId, "winner")))[0]?.balance, 400);
+      const legacyRefund = await cancelAuctionBid("isolated", auction.id, "winner", tx);
+      assert.equal(legacyRefund.amount, 100);
+      assert.equal((await tx.select().from(alphaBalancesTable)
+        .where(eq(alphaBalancesTable.userId, "winner")))[0]?.balance, 500);
+      const [legacyAuction] = await tx.insert(alphaAuctionsTable).values({
+        guildId: "isolated", creatorId: "staff", title: "Legacy schema settlement",
+        projectX: "@test", description: "No wallet columns", spots: 1, spotType: "WL",
+        endsAt: new Date(Date.now() + 60000), minBid: 100, minIncrement: 5, channelId: "origin",
+      }).returning();
+      assert.ok(legacyAuction);
+      await tx.insert(alphaBalancesTable).values({
+        guildId: "isolated", userId: "legacy-schema-winner", balance: 500,
+      });
+      await placeAuctionBid("isolated", legacyAuction.id, "legacy-schema-winner", 100, tx);
+      const legacySettlement = await settleAuction("isolated", legacyAuction.id, true, tx);
+      assert.equal(legacySettlement.winners[0]?.userId, "legacy-schema-winner");
+      await assert.rejects(getOwnWinningBid("isolated", legacyAuction.id, "legacy-schema-winner", tx),
+        /private auction wallet storage is not ready/i);
+      await assert.rejects(getWinnerWallets("isolated", legacyAuction.id, true, tx),
+        /private auction wallet storage is not ready/i);
+      await assert.rejects(saveWinnerWallet("isolated", legacyAuction.id, "legacy-schema-winner", wallet, tx),
+        /private auction wallet storage is not ready/i);
       await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bids
         ADD COLUMN wallet_network text, ADD COLUMN wallet_ciphertext text`));
 
       // Fail the journal insert AFTER the balance debit and wallet-free bid insert.
+      const balancesBeforeRollback = await tx.select().from(alphaBalancesTable);
+      const baseAuctionBidCount = (await tx.select().from(alphaAuctionBidsTable)
+        .where(eq(alphaAuctionBidsTable.auctionId, auction.id))).length;
+      const eventsBeforeRollback = Number((await tx.execute(sql.raw(
+        `SELECT count(*)::int AS count FROM pg_temp.alpha_auction_bid_events WHERE auction_id = ${auction.id}`,
+      ))).rows[0]?.count ?? 0);
       await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bid_events
         ADD CONSTRAINT test_reject_event CHECK (action <> 'placed')`));
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, tx),
         error => (error as { cause?: { code?: string } }).cause?.code === "23514");
-      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeInvalid);
-      assert.deepEqual(await tx.select().from(alphaAuctionBidsTable), []);
-      assert.equal((await tx.execute(sql.raw(`SELECT * FROM pg_temp.alpha_auction_bid_events`))).rows.length, 0);
+      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeRollback);
+      assert.equal((await tx.select().from(alphaAuctionBidsTable)
+        .where(eq(alphaAuctionBidsTable.auctionId, auction.id))).length, baseAuctionBidCount);
+      assert.equal(Number((await tx.execute(sql.raw(
+        `SELECT count(*)::int AS count FROM pg_temp.alpha_auction_bid_events WHERE auction_id = ${auction.id}`,
+      ))).rows[0]?.count ?? 0), eventsBeforeRollback);
       await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bid_events DROP CONSTRAINT test_reject_event`));
 
       // Current and already-open legacy forms now save only the amount. Only
@@ -141,10 +174,11 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
       const balances = await tx.select().from(alphaBalancesTable);
       assert.equal(balances.find(row => row.userId === "winner")?.balance, 300);
       assert.equal(balances.find(row => row.userId === "loser")?.balance, 500);
-      assert.equal((await tx.select().from(alphaTreasuriesTable))[0]?.balance, 120);
+      assert.equal((await tx.select().from(alphaTreasuriesTable))[0]?.balance, 180);
       const transactions = await tx.select().from(alphaTreasuryTransactionsTable);
-      assert.equal(transactions.length, 1);
-      assert.equal(transactions[0]?.burned, 80);
+      assert.equal(transactions.length, 2);
+      const originalAuctionTransaction = transactions.find(item => item.auctionId === auction.id);
+      assert.equal(originalAuctionTransaction?.burned, 80);
       assert.equal((await tx.select().from(alphaAuctionBidsTable).where(
         eq(alphaAuctionBidsTable.userId, "winner")))[0]?.status, "won");
       await assert.rejects(getOwnWinningBid("isolated", auction.id, "loser", tx), /Only a winner/);

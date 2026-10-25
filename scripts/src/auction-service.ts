@@ -33,7 +33,7 @@ export class AuctionError extends Error {
 export class AuctionWalletStorageError extends AuctionError {
   readonly code = "AUCTION_WALLET_SCHEMA_REQUIRED";
   constructor() {
-    super("Auction wallet storage is not ready. The bot owner must approve the pending schema update. No wallet was saved.");
+    super("Private auction wallet storage is not ready. The approved wallet schema update is required. No wallet was read or saved.");
     this.name = "AuctionWalletStorageError";
   }
 }
@@ -88,6 +88,24 @@ export type AuctionSettlement = {
   settled: boolean;
   winners: AlphaAuctionBid[];
 };
+
+// Core auction operations must remain usable on databases that have not yet
+// received the optional wallet columns. Keep wallet reads isolated in the
+// winner-wallet service.
+const auctionBidCoreColumns = {
+  id: alphaAuctionBidsTable.id,
+  auctionId: alphaAuctionBidsTable.auctionId,
+  userId: alphaAuctionBidsTable.userId,
+  amount: alphaAuctionBidsTable.amount,
+  status: alphaAuctionBidsTable.status,
+  createdAt: alphaAuctionBidsTable.createdAt,
+  updatedAt: alphaAuctionBidsTable.updatedAt,
+  settledAt: alphaAuctionBidsTable.settledAt,
+};
+
+function asCoreAuctionBid(bid: Omit<AlphaAuctionBid, "walletNetwork" | "walletCiphertext">): AlphaAuctionBid {
+  return { ...bid, walletNetwork: null, walletCiphertext: null };
+}
 
 const maximumAlphaBalance = 2_147_483_647;
 
@@ -219,12 +237,13 @@ export async function listRecentAuctions(guildId: string) {
     .limit(20);
 }
 
-export async function getAuctionBids(auctionId: number) {
-  return db
-    .select()
+export async function getAuctionBids(auctionId: number, database: Pick<typeof db, "select"> = db) {
+  const bids = await database
+    .select(auctionBidCoreColumns)
     .from(alphaAuctionBidsTable)
     .where(eq(alphaAuctionBidsTable.auctionId, auctionId))
     .orderBy(desc(alphaAuctionBidsTable.amount), asc(alphaAuctionBidsTable.userId));
+  return bids.map(asCoreAuctionBid);
 }
 
 async function addBalance(
@@ -282,7 +301,7 @@ export async function placeAuctionBid(
     }
 
     const [currentBid] = await tx
-      .select()
+      .select(auctionBidCoreColumns)
       .from(alphaAuctionBidsTable)
       .where(
         and(
@@ -361,7 +380,7 @@ export async function placeAuctionBid(
         set: { amount,
           status: "active", settledAt: null, updatedAt: new Date() },
       })
-      .returning();
+      .returning(auctionBidCoreColumns);
 
     if (!bid) throw new AuctionError("Your bid could not be saved.");
     await tx.insert(alphaAuctionBidEventsTable).values({
@@ -370,11 +389,7 @@ export async function placeAuctionBid(
       action: currentBid?.status === "active" ? "raised" : "placed",
       amount,
     });
-    return bid;
-  }).catch(error => {
-    // Pending schema changes still require explicit approval; never auto-migrate.
-    if (missingWalletColumns(error)) throw new AuctionWalletStorageError();
-    throw error;
+    return asCoreAuctionBid(bid);
   });
 }
 
@@ -382,8 +397,9 @@ export async function cancelAuctionBid(
   guildId: string,
   auctionId: number,
   userId: string,
+  database: Pick<typeof db, "transaction"> = db,
 ) {
-  return db.transaction(async (tx) => {
+  return database.transaction(async (tx) => {
     const [auction] = await tx
       .select()
       .from(alphaAuctionsTable)
@@ -401,7 +417,7 @@ export async function cancelAuctionBid(
     }
 
     const [bid] = await tx
-      .select()
+      .select(auctionBidCoreColumns)
       .from(alphaAuctionBidsTable)
       .where(
         and(
@@ -425,7 +441,7 @@ export async function cancelAuctionBid(
       action: "cancelled",
       amount: bid.amount,
     });
-    return bid;
+    return asCoreAuctionBid(bid);
   });
 }
 
@@ -543,7 +559,7 @@ export async function settleAuction(
     }
 
     const bids = await tx
-      .select()
+      .select(auctionBidCoreColumns)
       .from(alphaAuctionBidsTable)
       .where(
         and(
@@ -601,9 +617,9 @@ export async function settleAuction(
           .update(alphaAuctionBidsTable)
           .set({ status: "won", settledAt, updatedAt: settledAt })
           .where(eq(alphaAuctionBidsTable.id, bid.id))
-          .returning();
+          .returning(auctionBidCoreColumns);
         if (winner) {
-          winners.push(winner);
+          winners.push(asCoreAuctionBid(winner));
           winnerIds.add(winner.userId);
         }
       } else {
@@ -663,7 +679,7 @@ export async function cancelAuction(guildId: string, auctionId: number) {
     }
 
     const bids = await tx
-      .select()
+      .select(auctionBidCoreColumns)
       .from(alphaAuctionBidsTable)
       .where(
         and(

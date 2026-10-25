@@ -31,7 +31,8 @@ import {
 import { parseAuctionEndTime } from "./auction-domain";
 import { buildBidModal, buildPrivateSubmitWalletButton } from "./auction-bid-form";
 import { handleWinnerWalletButton, handleWinnerWalletModal } from "./auction-winner-wallet-discord";
-import { decryptAuctionWallet, walletContext, WalletError } from "./auction-wallet";
+import { getWinnerWallets } from "./auction-winner-wallets";
+import { WalletError } from "./auction-wallet";
 import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
 import { resolveSavedAuctionImage, sendWithOptionalAuctionImage } from "./auction-image";
 import {
@@ -350,6 +351,16 @@ async function showStaffResults(
     const auction = await getAuction(guildId, auctionId);
     if (!auction) throw new AuctionError("Auction was not found.");
     const allBids = await getAuctionBids(auctionId);
+    let walletResults: Awaited<ReturnType<typeof getWinnerWallets>> | undefined;
+    let walletStorageUnavailable = false;
+    if (auction.status === "completed") {
+      try {
+        walletResults = await getWinnerWallets(guildId, auctionId, true);
+      } catch (error) {
+        if (error instanceof AuctionWalletStorageError) walletStorageUnavailable = true;
+        else throw error;
+      }
+    }
     const bids =
       auction.status === "active"
         ? allBids.filter((bid) => bid.status === "active").slice(0, 10)
@@ -370,15 +381,14 @@ async function showStaffResults(
       ],
       files: auction.status === "completed" ? [new AttachmentBuilder(Buffer.from(
         ["Wallets are private: share only with authorized prize fulfillment staff.",
+          ...(walletStorageUnavailable
+            ? ["Wallet details are unavailable until the approved wallet schema update is installed."]
+            : []),
           ...allBids.filter(bid => bid.status === "won").map(bid => {
-            if (!bid.walletCiphertext) return `${bid.userId}: No wallet has been submitted yet.`;
-            try {
-              const wallet = decryptAuctionWallet(bid.walletCiphertext,
-                walletContext(guildId, auctionId, bid.userId));
-              return `${bid.userId}: ${wallet.network.toUpperCase()} ${wallet.address}`;
-            } catch {
-              return `${bid.userId}: Wallet unavailable; owner must verify the original encryption key.`;
-            }
+            const winner = walletResults?.winners.find(entry => entry.userId === bid.userId);
+            if (winner?.unavailable) return `${bid.userId}: Wallet unavailable; owner must verify the original encryption key.`;
+            if (!winner?.wallet) return `${bid.userId}: No wallet has been submitted yet.`;
+            return `${bid.userId}: ${winner.wallet.network.toUpperCase()} ${winner.wallet.address}`;
           })].join("\n")), { name: `auction-${auctionId}-winner-wallets.txt` })] : [],
       allowedMentions: { parse: [] },
     }, value => interaction.editReply(value));
