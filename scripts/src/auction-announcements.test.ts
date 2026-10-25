@@ -29,6 +29,7 @@ class MemoryOutbox implements AnnouncementOutbox {
       messageIds: [...row.messageIds, id] };
   }
   async uncertain() { this.row.status = "uncertain"; }
+  async closeEmpty() { this.row.status = "no-winners"; }
 }
 function fixture() {
   const outbox = new MemoryOutbox();
@@ -69,7 +70,11 @@ test("100 winners fit four bounded pages with banner, bid, auction name and winn
     assert.ok(embed.description!.length <= 4096);
     assert.equal(page.allowedMentions.users.length, 25);
     assert.deepEqual(page.allowedMentions.parse, []);
-    assert.ok(!JSON.stringify(page).includes("wallet"));
+    assert.ok(!JSON.stringify(page).includes("wallet_ciphertext"));
+    const button = page.components[0]?.components[0]?.toJSON();
+    assert.ok(button && "custom_id" in button);
+    assert.equal(button.custom_id, "alpha-auction:winner-wallet:17");
+    assert.ok(JSON.stringify(page).includes("EVM, Solana, or BTC"));
   }
 });
 
@@ -128,6 +133,25 @@ test("another server or a non-completed auction cannot produce an announcement",
     await dispatchAuctionAnnouncements("guild", { ...f.deps, async auction() { return { ...auction, ...patch }; } });
     assert.equal(f.messages.length, 0);
   }
+});
+
+test("empty completed auctions are silently closed and never ping or send a winner", async () => {
+  const f = fixture();
+  await dispatchAuctionAnnouncements("guild", { ...f.deps, async bids() { return []; } });
+  assert.equal(f.messages.length, 0);
+  assert.equal(f.outbox.row.status, "no-winners");
+  await dispatchAuctionAnnouncements("guild", f.deps);
+  assert.equal(f.messages.length, 0);
+});
+
+test("winner announcements include the highest valid bids, excluding cancelled entries", () => {
+  const pages = buildAuctionWinnerPages(auction, [winners[0]!,
+    { userId: "runner-up", amount: 900, status: "lost" },
+    { userId: "withdrawn", amount: 9999, status: "cancelled" }]);
+  const field = pages[0]?.embeds[0]?.data.fields?.find(item => item.name === "Top Bids");
+  assert.ok(field?.value.includes("<@runner-up>"));
+  assert.ok(!field?.value.includes("withdrawn"));
+  assert.match(field?.value ?? "", /^1\. <@100000000000000000>/);
 });
 
 test("missing, failed or replaced images never prevent winner delivery or overwrite auction data", async () => {

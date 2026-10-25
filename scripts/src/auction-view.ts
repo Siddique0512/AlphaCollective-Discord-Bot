@@ -154,6 +154,7 @@ export function buildEntriesMessage(
   bids: AuctionBidDisplay[],
   requestedPage = 0,
   ownerId?: string,
+  staff = false,
 ) {
   const pageSize = 25;
   const sorted = [...bids]
@@ -208,10 +209,18 @@ export function buildEntriesMessage(
           ),
         ]
       : [];
+  if (staff && auction.status === "completed") {
+    components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:staff-results:${auction.id}`)
+        .setLabel("Staff Results / Wallets").setStyle(ButtonStyle.Secondary),
+    ));
+  }
   return { embeds: [embed], components, allowedMentions: { parse: [] as const } };
 }
 
 export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidDisplay[]) {
+  const topBids = [...bids].filter(bid => ["won", "lost"].includes(bid.status))
+    .sort((a, b) => b.amount - a.amount || a.userId.localeCompare(b.userId)).slice(0, 10);
   const winners = [...bids].filter(bid => bid.status === "won")
     .sort((a, b) => b.amount - a.amount || a.userId.localeCompare(b.userId));
   const count = Math.max(1, Math.ceil(winners.length / 25));
@@ -225,13 +234,21 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
       .addFields(
         { name: "Spot Type", value: auction.spotType, inline: true },
         { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
+        { name: "Top Bids", value: topBids.map((bid, index) =>
+          `${index + 1}. <@${bid.userId}> — ${bid.amount.toLocaleString()} Alpha$`).join("\n") || "No valid bids." },
+        { name: "Required Receiving Wallet",
+          value: "Winners: provide or confirm your EVM, Solana, or BTC address using **Provide Wallet** below. Never share a seed phrase or private key." },
       )
       .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
     const image = savedAuctionImageUrl(auction.imageUrl);
     if (image) embed.setImage(image);
     // Mention entities render in the embed; only these winners may be pinged in content.
     const content = slice.length ? `Congratulations ${slice.map(bid => `<@${bid.userId}>`).join(" ")}!` : undefined;
-    return { content, embeds: [embed], allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
+    return { content, embeds: [embed], components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder()
+        .setCustomId(`${auctionButtonPrefix}:winner-wallet:${auction.id}`)
+        .setLabel("Provide Wallet").setStyle(ButtonStyle.Primary)),
+    ], allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
   });
 }
 

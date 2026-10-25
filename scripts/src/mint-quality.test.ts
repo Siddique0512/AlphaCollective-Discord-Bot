@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MessageFlags, PermissionFlagsBits, PermissionsBitField, type ChatInputCommandInteraction } from "discord.js";
 import { defaultQualityPolicy, evaluateMintQuality, requireQualityPass, validateQualityPolicy,
   type QualityEvidence } from "./mint-quality";
 import { GoPlusNftRiskSource, QualityMintProvider, type QualityRepository } from "./mint-quality-provider";
-import { handleMintQualityCommand, isMintQualityAdmin, mintQualityCommand } from "./mint-quality-discord";
 import { buildMintAlert } from "./mint-view";
 import type { MintAlert, MintEvent } from "./mint-provider";
-import type { MintQualityStore } from "./mint-quality-store";
 
 const now = Math.floor(Date.now() / 1000);
 const contract = `0x${"a".repeat(40)}`;
@@ -206,48 +203,4 @@ test("security adapter rejects mismatched contract responses and unavailable API
   await assert.rejects(bad.inspect(alert), /identity mismatch/);
   const unavailable = new GoPlusNftRiskSource((async () => new Response("error", { status: 429 })) as typeof fetch);
   await assert.rejects(unavailable.inspect(alert), /unavailable/);
-});
-test("quality command is additive, administrator-only and exposes no approval or bypass", () => {
-  const command = mintQualityCommand().toJSON();
-  assert.equal(command.default_member_permissions, PermissionFlagsBits.Administrator.toString());
-  assert.deepEqual(command.options?.map(item => item.name), ["settings", "review", "configure"]);
-  assert.equal(isMintQualityAdmin({ guildId: "guild",
-    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild) }, "guild"), false);
-  assert.equal(isMintQualityAdmin({ guildId: "other",
-    memberPermissions: new PermissionsBitField(PermissionFlagsBits.Administrator) }, "guild"), false);
-});
-test("unauthorized or cross-server configuration requests cannot reach storage", async () => {
-  const replies: unknown[] = [];
-  const interaction = { guildId: "guild", memberPermissions: new PermissionsBitField(),
-    async reply(payload: unknown) { replies.push(payload); } } as unknown as ChatInputCommandInteraction;
-  const store = { async policy() { throw new Error("must not reach database"); } } as unknown as MintQualityStore;
-  await handleMintQualityCommand(interaction, "guild", store);
-  assert.equal((replies[0] as { flags: number }).flags, MessageFlags.Ephemeral);
-});
-test("administrator settings, configuration and reviews remain private and never send mint alerts", async () => {
-  for (const subcommand of ["settings", "configure", "review"]) {
-    const replies: unknown[] = [];
-    let configured = 0;
-    const interaction = {
-      guildId: "guild", memberPermissions: new PermissionsBitField(PermissionFlagsBits.Administrator),
-      user: { id: "admin" },
-      options: { getSubcommand: () => subcommand, getInteger: (key: string) => key === "minimum_score" ? 70 : null,
-        getNumber: () => null },
-      async deferReply(payload: unknown) { replies.push(payload); },
-      async editReply(payload: unknown) { replies.push(payload); },
-    } as unknown as ChatInputCommandInteraction;
-    const store = {
-      async policy() { return { ...defaultQualityPolicy }; },
-      async configure(patch: unknown, actor: string) {
-        configured++; assert.deepEqual(patch, { minScore: 70 }); assert.equal(actor, "admin");
-        return { ...defaultQualityPolicy, minScore: 70 };
-      },
-      async recent() { return [{ collection_slug: "fixture", decision: "manual_review", score: 20,
-        reasons: ["SECURITY_UNVERIFIED"], audit_id: "fixture-id" }]; },
-    } as unknown as MintQualityStore;
-    await handleMintQualityCommand(interaction, "guild", store);
-    assert.equal((replies[0] as { flags: number }).flags, MessageFlags.Ephemeral);
-    assert.equal(configured, subcommand === "configure" ? 1 : 0);
-    assert.equal(replies.length, 2);
-  }
 });

@@ -8,3 +8,15 @@ Auction bids reserve the full bid while active. Losing, cancelled, and withdrawn
 **Why:** The user explicitly specified this settlement model and the 200 Alpha$ example (80 burned, 120 to Treasury).
 
 **How to apply:** Keep settlement atomic and idempotent. Do not refund winning bids or credit auction creators; only winning bids create Treasury and burn transactions.
+
+Announce settled winners automatically, never require a manual results command.
+Close empty auctions without a winner announcement. Include top valid bids and
+ask winners to provide or confirm their receiving wallet privately. The owner
+explicitly removed the auction list/result(s) slash menus; retain staff results
+only through the permission-checked internal interface.
+
+**Why:** The user requested automatic auction completion instead of manual
+announcement commands, while preserving the existing economy.
+
+**How to apply:** Recover persisted pending work on startup without resettling
+already completed auctions or blindly replaying uncertain Discord sends.

@@ -3,14 +3,14 @@ import { test } from "node:test";
 import { PermissionFlagsBits } from "discord.js";
 import { auctionCommand } from "./auction-command";
 
-test("auction management is server-manager-only and exposes create/edit/results tools", () => {
+test("auction management preserves needed tools and removes list/result/results", () => {
   const command = auctionCommand().toJSON();
   const subcommands = command.options ?? [];
 
   assert.equal(command.default_member_permissions, String(PermissionFlagsBits.ManageGuild));
   assert.deepEqual(
     subcommands.map((subcommand) => subcommand.name),
-    ["create", "edit", "end", "cancel", "list", "results", "treasury"],
+    ["create", "edit", "end", "cancel", "treasury"],
   );
 });
 

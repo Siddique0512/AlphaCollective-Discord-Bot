@@ -17,8 +17,10 @@ unavailable.
 The user requires fail-closed quality filtering: no critical risk flags and all
 mandatory safety checks passed before any public
 alert. Essential missing or contradictory evidence must reject or require manual
-review, never imply safety. Prefer fewer high-confidence alerts. Configuration
-commands must be administrator-only; never describe results as 100% scam-free.
+review, never imply safety. Prefer fewer high-confidence alerts. Never describe
+results as 100% scam-free. The owner explicitly removed the mint quality settings,
+configure and review slash menus; do not re-register them. Preserve the shared
+quality engine, stored policies and audits despite removing that command UI.
 
 Mint alerts must use the actual verified initial mint start in UTC and reject
 mints older than 48 hours (exactly 48 hours passes). Never substitute collection

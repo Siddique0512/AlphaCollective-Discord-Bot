@@ -10,6 +10,7 @@ export interface AnnouncementOutbox {
   claim(row: AnnouncementRow): Promise<boolean>;
   delivered(row: AnnouncementRow, messageId: string, last: boolean): Promise<void>;
   uncertain(row: AnnouncementRow): Promise<void>;
+  closeEmpty(row: AnnouncementRow): Promise<void>;
 }
 
 export class PostgresAuctionOutbox implements AnnouncementOutbox {
@@ -41,6 +42,10 @@ export class PostgresAuctionOutbox implements AnnouncementOutbox {
     await this.database.update(announcements).set({ status: "uncertain" })
       .where(this.matches(row, "sending"));
   }
+  async closeEmpty(row: AnnouncementRow) {
+    await this.database.update(announcements).set({ status: "no-winners" })
+      .where(this.matches(row, "pending"));
+  }
 }
 
 /** No transaction is held over a Discord request. Ambiguous sends are never retried blindly. */
@@ -59,13 +64,18 @@ export async function dispatchAuctionAnnouncements(guildId: string, deps: {
     try {
       const auction = await deps.auction(row.auctionId);
       if (!auction || auction.guildId !== guildId || auction.status !== "completed") continue;
+      const bids = await deps.bids(row.auctionId);
+      if (!bids.some(bid => bid.status === "won")) {
+        await deps.outbox.closeEmpty(row);
+        continue;
+      }
       const destination = await deps.destination(row);
       // An optional banner can never block a financially settled announcement.
       const imageUrl = await (deps.image ?? resolveSavedAuctionImage)(auction.imageUrl).catch(() => undefined);
       const pages = buildAuctionWinnerPages({
         ...auction, imageUrl: imageUrl === auction.imageUrl ? imageUrl ?? null : null,
       },
-        await deps.bids(row.auctionId));
+        bids);
       const payload = pages[row.nextPage];
       if (!payload) throw new Error("Invalid winner announcement page.");
       if (!await deps.outbox.claim(row)) continue;

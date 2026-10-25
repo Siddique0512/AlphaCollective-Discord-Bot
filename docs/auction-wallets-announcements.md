@@ -11,8 +11,9 @@ Never enter a seed phrase or private key.
 
 Addresses are authenticated-encrypted at rest, bound to guild, auction and
 member. They are never included in public embeds or winner posts. Authorized
-Manage Server staff can retrieve winners' addresses from the private
-`/auction results` attachment. Legacy bids with no wallet remain valid and are
+Manage Server staff can retrieve winners' addresses through **Entries → Staff
+Results / Wallets**, in a private attachment. This is permission-checked server-side
+and is not a slash command. Legacy bids with no wallet remain valid and are
 identified as “No wallet recorded”; do not invalidate or reset them.
 
 **Keep SESSION_SECRET unchanged and backed up securely.** It must be at least
@@ -35,15 +36,21 @@ documents unrelated key/sequence drift.
 
 ## Winner delivery
 
-Successful settlement writes an announcement to the outbox in the **same
+Successful settlement with at least one winner writes an announcement to the outbox in the **same
 transaction** as the existing burn/Treasury/refund operations. Repeated
 settlement cannot create another announcement or debit. Cancellations create
 no winner announcement. Historical completed auctions are not replayed.
+Auctions with no valid bids close and update their original auction message
+without posting a winner announcement. Legacy empty outbox rows are suppressed.
 
 The existing maintenance loop sends pending announcements to channel
 `1563771405957337198`; grant the bot View Channel, Send Messages and Embed Links.
 Winners are mentioned using `<@USER_ID>` and only those users may be pinged.
 Other auction/entries mentions render without adding notification spam.
+The announcement includes the saved title/banner, winning amounts, top valid bids,
+and a **Provide Wallet** button. That button privately asks winners to provide or
+confirm an EVM/Solana/BTC receiving address; only the winning member can save their
+own address for that auction. Confirmation never places another bid or moves Alpha$.
 Up to 100 winners are delivered as four bounded pages, with progress persisted
 per page. The next page is sent on a later maintenance tick.
 
@@ -56,7 +63,7 @@ duplicate winner pings. It does not roll back a completed financial settlement.
 ## Saved auction banners — no X access required
 
 The `image` command option is saved as `alpha_auctions.image_url`. Auction embeds,
-winner announcements, `/auction results`, and a winner's **Show My Bid** details
+winner announcements, internal staff results, and a winner's **Show My Bid** details
 reuse that auction's exact saved URL. There is no X lookup, API token, image
 replacement, or request to upload the image again. The worker reloads the correct
 auction by guild and auction ID after restarts; it does not use a global banner.
@@ -67,6 +74,16 @@ loopback, link-local and reserved addresses to prevent server-side request forge
 Only headers are inspected; the full image is not downloaded. Missing images,
 HTTP failures, timeouts and unsafe URLs omit the image without blocking delivery.
 The saved database field is never cleared or overwritten after a failed probe.
+
+`/auction list`, `/auction result`/`results`, and the `/mintquality` settings,
+configure and review commands are retired. Automatic deadline checks and pending
+announcement delivery run at startup and every 15 seconds; no slash command is
+required. The remaining auction management commands are create, edit, end, cancel
+and treasury. A targeted REST cleanup checks both guild and global definitions
+without bulk replacing unrelated commands.
+The old published version could re-register retired commands if that version
+restarts before the approved code publish. The updated startup path prunes them
+again and no longer registers the retired quality UI.
 
 If Discord definitively rejects an image URL before creating the message, the
 announcement retries once without an image. Timeouts/ambiguous sends are never

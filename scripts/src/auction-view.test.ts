@@ -54,3 +54,14 @@ test("Entries paginates all bidders and restricts page controls to the opener", 
   assert.ok(nextButton && "custom_id" in nextButton);
   assert.match(String(nextButton.custom_id), /owner-id:1$/);
 });
+
+test("private internal results are offered only in a staff entries view after completion", () => {
+  const closed = { ...auction, status: "completed" };
+  assert.equal(buildEntriesMessage(closed, [], 0, "owner", false).components.length, 0);
+  const row = buildEntriesMessage(closed, [], 0, "owner", true).components[0];
+  assert.ok(row);
+  const button = row.components[0]!.toJSON();
+  assert.ok("custom_id" in button);
+  assert.equal(button.custom_id, "alpha-auction:staff-results:7");
+  assert.equal(buildEntriesMessage(auction, [], 0, "owner", true).components.length, 0);
+});

@@ -57,7 +57,7 @@ import { createBotLogger } from "./bot-logging";
 import { acquireBotInstanceLock } from "./bot-instance-lock";
 import { inspectProductionDatabase } from "./production-preflight";
 import { startMintAlerts } from "./mint-worker";
-import { handleMintQualityCommand, registerMintQualityCommand } from "./mint-quality-discord";
+import { syncRetiredCommands } from "./command-retirement";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -489,10 +489,6 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (interaction.isChatInputCommand() && interaction.commandName === "mintquality") {
-      dispatchInteraction(interaction, () => handleMintQualityCommand(interaction, guildId));
-      return;
-    }
     if (
       interaction.isChatInputCommand() &&
       interaction.commandName === "raid"
@@ -587,7 +583,8 @@ async function main() {
 
     if (
       interaction.isModalSubmit() &&
-      interaction.customId.startsWith(`${auctionButtonPrefix}:submit:`)
+      (interaction.customId.startsWith(`${auctionButtonPrefix}:submit:`) ||
+        interaction.customId.startsWith(`${auctionButtonPrefix}:winner-submit:`))
     ) {
       dispatchInteraction(interaction, () =>
         handleAuctionModal(interaction, client, guildId, logger),
@@ -686,9 +683,9 @@ async function main() {
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
   try {
-    await registerMintQualityCommand(token, clientId, guildId);
+    await syncRetiredCommands(new REST({ version: "10" }).setToken(token), clientId, guildId, true);
   } catch {
-    logger.error("Could not register optional /mintquality command; existing commands remain available.");
+    logger.error("Could not clean up retired commands; retry command synchronization without restarting another gateway.");
   }
   await seedGuildBalances();
   if (!getConfiguredBotOwnerId()) {

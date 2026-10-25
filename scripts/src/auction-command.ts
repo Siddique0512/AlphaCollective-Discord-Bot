@@ -211,21 +211,6 @@ export function auctionCommand() {
         ),
     )
     .addSubcommand((subcommand) =>
-      subcommand.setName("list").setDescription("List active auctions"),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("results")
-        .setDescription("View an auction's final results")
-        .addIntegerOption((option) =>
-          option
-            .setName("auction_id")
-            .setDescription("Auction ID")
-            .setMinValue(1)
-            .setRequired(true),
-        ),
-    )
-    .addSubcommand((subcommand) =>
       subcommand
         .setName("treasury")
         .setDescription("View AlphaCollective Treasury balance and recent credits"),

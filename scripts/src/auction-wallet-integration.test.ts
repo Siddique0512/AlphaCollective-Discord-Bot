@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool, alphaAuctionsTable, alphaAuctionBidsTable, alphaBalancesTable,
   alphaTreasuriesTable, alphaTreasuryTransactionsTable, alphaAuctionAnnouncementsTable } from "@workspace/db";
-import { placeAuctionBid, settleAuction } from "./auction-service";
+import { placeAuctionBid, settleAuction, saveWinnerWallet, getOpenAuctionsDue } from "./auction-service";
 import { decryptAuctionWallet, walletContext } from "./auction-wallet";
 import { PostgresAuctionOutbox, dispatchAuctionAnnouncements } from "./auction-announcements";
 import { resolveSavedAuctionImage } from "./auction-image";
@@ -127,6 +127,65 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
       assert.deepEqual(checkedImages, [auction.imageUrl, second.imageUrl]);
       assert.equal((await tx.select().from(alphaAuctionsTable)
         .where(eq(alphaAuctionsTable.id, auction.id)))[0]?.imageUrl, auction.imageUrl);
+
+      const confirmed = { network: "solana" as const,
+        address: "So11111111111111111111111111111111111111112" };
+      await assert.rejects(saveWinnerWallet("isolated", auction.id, "loser", confirmed, tx), /Only a winning/);
+      await assert.rejects(saveWinnerWallet("other", auction.id, "winner", confirmed, tx), /no settled winners/);
+      const moneyBefore = await tx.select().from(alphaBalancesTable);
+      const treasuryBefore = await tx.select().from(alphaTreasuriesTable);
+      const logsBefore = await tx.select().from(alphaTreasuryTransactionsTable);
+      await saveWinnerWallet("isolated", auction.id, "winner", confirmed, tx);
+      await saveWinnerWallet("isolated", auction.id, "winner", confirmed, tx);
+      const [saved] = await tx.select().from(alphaAuctionBidsTable).where(and(
+        eq(alphaAuctionBidsTable.auctionId, auction.id), eq(alphaAuctionBidsTable.userId, "winner"),
+      ));
+      assert.ok(saved?.walletCiphertext);
+      assert.deepEqual(decryptAuctionWallet(saved.walletCiphertext,
+        walletContext("isolated", auction.id, "winner")), confirmed);
+      assert.equal(saved.amount, 200);
+      assert.equal(saved.status, "won");
+      assert.deepEqual(await tx.select().from(alphaBalancesTable), moneyBefore);
+      assert.deepEqual(await tx.select().from(alphaTreasuriesTable), treasuryBefore);
+      assert.deepEqual(await tx.select().from(alphaTreasuryTransactionsTable), logsBefore);
+
+      const [empty] = await tx.insert(alphaAuctionsTable).values({
+        guildId: "isolated", creatorId: "staff", title: "No valid bids", projectX: "No X",
+        description: "Expired empty auction", spots: 1, spotType: "WL",
+        endsAt: new Date(Date.now() - 1000), minBid: 100, minIncrement: 5, channelId: "origin",
+      }).returning();
+      assert.ok(empty);
+      const [recover] = await tx.insert(alphaAuctionsTable).values({
+        guildId: "isolated", creatorId: "staff", title: "Recover on startup", projectX: "No X",
+        description: "Persistent pending auction", spots: 1, spotType: "WL",
+        endsAt: new Date(Date.now() + 60000), minBid: 100, minIncrement: 5, channelId: "origin",
+        imageUrl: auction.imageUrl,
+      }).returning();
+      assert.ok(recover);
+      await placeAuctionBid("isolated", recover.id, "winner", 100, wallet, tx);
+      await tx.update(alphaAuctionsTable).set({ endsAt: new Date(Date.now() - 1000) })
+        .where(eq(alphaAuctionsTable.id, recover.id));
+      // Execute the same deadline-scan -> settlement -> outbox steps used at bot startup.
+      const due = await getOpenAuctionsDue("isolated", new Date(), tx);
+      assert.deepEqual(due.map(item => item.auctionId).sort((a, b) => a - b), [empty.id, recover.id]);
+      for (const item of due) await settleAuction("isolated", item.auctionId, false, tx);
+      assert.equal((await tx.select().from(alphaAuctionsTable)
+        .where(eq(alphaAuctionsTable.id, empty.id)))[0]?.status, "completed");
+      assert.deepEqual(await tx.select().from(alphaAuctionAnnouncementsTable)
+        .where(eq(alphaAuctionAnnouncementsTable.auctionId, empty.id)), []);
+      // Also cover an old empty outbox row from the prior announcement behavior.
+      await tx.insert(alphaAuctionAnnouncementsTable).values({
+        auctionId: empty.id, guildId: "isolated", channelId: "1563771405957337198",
+      });
+      await restartedWorker();
+      assert.equal(posted.length, 3);
+      assert.match(posted[2]?.embeds[0]?.data.description ?? "", /Recover on startup/);
+      assert.ok(JSON.stringify(posted[2]).includes("Provide Wallet"));
+      assert.equal((await getOpenAuctionsDue("isolated", new Date(), tx)).length, 0);
+      assert.equal((await tx.select().from(alphaAuctionAnnouncementsTable)
+        .where(eq(alphaAuctionAnnouncementsTable.auctionId, empty.id)))[0]?.status, "no-winners");
+      await restartedWorker();
+      assert.equal(posted.length, 3);
       throw rollback;
     }), error => error === rollback);
   } finally {

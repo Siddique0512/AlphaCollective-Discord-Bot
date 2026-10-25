@@ -23,19 +23,18 @@ import {
   getOpenAuctionsDue,
   getTreasuryBalance,
   getTreasuryHistory,
-  listActiveAuctions,
   placeAuctionBid,
   saveAuctionMessage,
   settleAuction,
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
 import { buildBidModal, buildWalletNetworkMessage } from "./auction-bid-form";
+import { handleWinnerWalletInteraction } from "./auction-winner-wallet";
 import { decryptAuctionWallet, validateAuctionWallet, walletContext, WalletError } from "./auction-wallet";
 import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
 import { resolveSavedAuctionImage, sendWithOptionalAuctionImage } from "./auction-image";
 import {
   auctionButtonPrefix,
-  buildAuctionListMessage,
   buildAuctionMessage,
   buildAuctionResultsMessage,
   buildWinningBidDetails,
@@ -187,7 +186,7 @@ function auctionIdFromInteraction(
   return value;
 }
 
-function canManageAuctions(interaction: ChatInputCommandInteraction) {
+function canManageAuctions(interaction: Pick<ChatInputCommandInteraction, "memberPermissions">) {
   return interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
 }
 
@@ -287,8 +286,11 @@ async function handleAuctionSubcommand(
   guildId: string,
 ) {
   await requireServer(interaction, guildId);
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const subcommand = interaction.options.getSubcommand();
+  if (!["create", "edit", "end", "cancel", "treasury"].includes(subcommand)) {
+    throw new AuctionError("This auction command has been removed. Winners are announced automatically.");
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (subcommand === "create") {
     await createAuctionFromCommand(interaction, client, guildId);
@@ -296,12 +298,6 @@ async function handleAuctionSubcommand(
   }
   if (subcommand === "edit") {
     await editAuctionFromCommand(interaction, client, guildId);
-    return;
-  }
-  if (subcommand === "list") {
-    await interaction.editReply({
-      embeds: [buildAuctionListMessage(await listActiveAuctions(guildId))],
-    });
     return;
   }
   if (subcommand === "treasury") {
@@ -336,7 +332,15 @@ async function handleAuctionSubcommand(
     );
     return;
   }
-  if (subcommand === "results") {
+}
+
+/** Retained for staff via Entries, not registered as a slash command. */
+async function showStaffResults(
+  interaction: ButtonInteraction, client: Client, guildId: string, auctionId: number,
+) {
+    if (interaction.guildId !== guildId || !canManageAuctions(interaction)) {
+      throw new AuctionError("You need Manage Server permission to view private winner wallets.");
+    }
     const auction = await getAuction(guildId, auctionId);
     if (!auction) throw new AuctionError("Auction was not found.");
     const allBids = await getAuctionBids(auctionId);
@@ -372,7 +376,6 @@ async function handleAuctionSubcommand(
           })].join("\n")), { name: `auction-${auctionId}-winner-wallets.txt` })] : [],
       allowedMentions: { parse: [] },
     }, value => interaction.editReply(value));
-  }
 }
 
 export async function handleAuctionCommand(
@@ -411,6 +414,7 @@ export async function handleAuctionButton(
   guildId: string,
   logger: Logger,
 ) {
+  if (await handleWinnerWalletInteraction(interaction, guildId)) return;
   const walletMatch = new RegExp(`^${auctionButtonPrefix}:bid-wallet:(evm|solana|btc):(\\d+)$`)
     .exec(interaction.customId);
   if (walletMatch) {
@@ -456,6 +460,7 @@ export async function handleAuctionButton(
           await decorateBids(client, guildId, bids),
           page,
           ownerId,
+          canManageAuctions(interaction),
         ),
       );
     } catch (error) {
@@ -465,7 +470,7 @@ export async function handleAuctionButton(
   }
 
   const match = new RegExp(
-    `^${auctionButtonPrefix}:(bid|cancel|mine|entries):(\\d+)$`,
+    `^${auctionButtonPrefix}:(bid|cancel|mine|entries|staff-results):(\\d+)$`,
   ).exec(interaction.customId);
   if (!match) return;
   if (interaction.guildId !== guildId) {
@@ -485,6 +490,10 @@ export async function handleAuctionButton(
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (action === "staff-results") {
+      await showStaffResults(interaction, client, guildId, auctionId);
+      return;
+    }
     if (await updateIfExpired(client, guildId, auctionId)) {
       await interaction.editReply("This auction has ended and has been settled.");
       return;
@@ -531,6 +540,7 @@ export async function handleAuctionButton(
           await decorateBids(client, guildId, bids),
           0,
           interaction.user.id,
+          canManageAuctions(interaction),
         ),
       });
     }
@@ -545,6 +555,7 @@ export async function handleAuctionModal(
   guildId: string,
   logger: Logger,
 ) {
+  if (await handleWinnerWalletInteraction(interaction, guildId)) return;
   const match = new RegExp(
     `^${auctionButtonPrefix}:submit:(?:(evm|solana|btc):)?(\\d+)$`,
   ).exec(interaction.customId);

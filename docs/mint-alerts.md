@@ -225,19 +225,14 @@ Do not fabricate evidence, lower the threshold to bypass holds, or treat a paste
 URL, missing API field, trust-list absence or an administrator's opinion as an
 automated security clearance. No claim of being “100% scam-free” is made.
 
-### Administrator commands and audit history
+### Retired command UI and preserved audit history
 
-The additive `/mintquality` command has these subcommands:
-
-- `settings`: privately show the current thresholds.
-- `configure`: change minimum score, minimum age/holders, maximum single/top-ten
-  holder share, or maximum evidence age. Settings persist across restarts.
-- `review`: privately show recent decisions and reasons. Complete evidence,
-  component scores and observations are retained in the audit table.
-
-Only Discord **Administrator** permission in the configured server is accepted,
-with a server-side check as well as default command visibility. Manage Server or
-raid-moderation permission alone does not grant access.
+The `/mintquality settings`, `/mintquality configure`, and `/mintquality review`
+slash commands have been removed at the owner's request. The application no
+longer registers them or handles these slash interactions. Targeted command
+cleanup also handles equivalent nested `/mint quality` registrations, if present.
+This removal does **not** disable automated quality gates, erase stored settings,
+or remove historical audits. No member-facing configuration bypass is added.
 
 `alpha_mint_quality_config` stores per-server settings;
 `alpha_mint_quality_audit` records candidate decisions and configuration edits

@@ -66,3 +66,10 @@ test("non-staff cannot access auction results or private winner wallet exports",
   assert.match(f.replies[0]?.content ?? "", /Manage Server/);
   assert.equal(f.replies[0]?.flags, MessageFlags.Ephemeral);
 });
+
+test("a forged Staff Results button cannot bypass the server-side wallet-export permission check", async () => {
+  const f = interaction("alpha-auction:staff-results:12");
+  await handleAuctionButton(f.mock as unknown as ButtonInteraction, client, "guild", logger);
+  assert.equal(f.mock.deferred, true);
+  assert.match(f.replies[0]?.content ?? "", /Manage Server permission/);
+});
