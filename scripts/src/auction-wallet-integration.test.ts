@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool, alphaAuctionsTable, alphaAuctionBidsTable, alphaBalancesTable,
   alphaTreasuriesTable, alphaTreasuryTransactionsTable, alphaAuctionAnnouncementsTable } from "@workspace/db";
-import { placeAuctionBid, settleAuction, saveWinnerWallet, getOpenAuctionsDue } from "./auction-service";
+import { placeAuctionBid, settleAuction, getOpenAuctionsDue } from "./auction-service";
 import { decryptAuctionWallet, walletContext } from "./auction-wallet";
 import { PostgresAuctionOutbox, dispatchAuctionAnnouncements } from "./auction-announcements";
 import { resolveSavedAuctionImage } from "./auction-image";
@@ -47,6 +47,16 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
         { guildId: "isolated", userId: "winner", balance: 500 },
         { guildId: "isolated", userId: "loser", balance: 500 },
       ]);
+      const balancesBeforeInvalid = await tx.select().from(alphaBalancesTable);
+      for (const invalid of [
+        undefined, { network: "evm", address: "" }, { network: "solana", address: "" },
+        { network: "btc", address: "" }, { network: "evm", address: "0x123" },
+        { network: "solana", address: "not-a-solana-wallet" }, { network: "btc", address: wallet.address },
+      ] as const) {
+        await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, invalid, tx), /wallet|address/i);
+      }
+      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeInvalid);
+      assert.deepEqual(await tx.select().from(alphaAuctionBidsTable), []);
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, undefined, tx), /wallet is required/);
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100,
         { network: "solana", address: wallet.address }, tx));
@@ -118,7 +128,9 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
         imageUrl: "https://images.example.org/project-two.png",
       }).returning();
       assert.ok(second);
-      await placeAuctionBid("isolated", second.id, "winner", 100, wallet, tx);
+      const secondWallet = { network: "solana" as const,
+        address: "So11111111111111111111111111111111111111112" };
+      await placeAuctionBid("isolated", second.id, "winner", 100, secondWallet, tx);
       await settleAuction("isolated", second.id, true, tx);
       await restartedWorker();
       await restartedWorker(); // Already sent: no replay after another restart.
@@ -128,26 +140,27 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
       assert.equal((await tx.select().from(alphaAuctionsTable)
         .where(eq(alphaAuctionsTable.id, auction.id)))[0]?.imageUrl, auction.imageUrl);
 
-      const confirmed = { network: "solana" as const,
-        address: "So11111111111111111111111111111111111111112" };
-      await assert.rejects(saveWinnerWallet("isolated", auction.id, "loser", confirmed, tx), /Only a winning/);
-      await assert.rejects(saveWinnerWallet("other", auction.id, "winner", confirmed, tx), /no settled winners/);
-      const moneyBefore = await tx.select().from(alphaBalancesTable);
-      const treasuryBefore = await tx.select().from(alphaTreasuriesTable);
-      const logsBefore = await tx.select().from(alphaTreasuryTransactionsTable);
-      await saveWinnerWallet("isolated", auction.id, "winner", confirmed, tx);
-      await saveWinnerWallet("isolated", auction.id, "winner", confirmed, tx);
+      // Reload encrypted wallets from separate auctions for the same Discord member.
       const [saved] = await tx.select().from(alphaAuctionBidsTable).where(and(
         eq(alphaAuctionBidsTable.auctionId, auction.id), eq(alphaAuctionBidsTable.userId, "winner"),
       ));
       assert.ok(saved?.walletCiphertext);
       assert.deepEqual(decryptAuctionWallet(saved.walletCiphertext,
-        walletContext("isolated", auction.id, "winner")), confirmed);
+        walletContext("isolated", auction.id, "winner")), wallet);
       assert.equal(saved.amount, 200);
       assert.equal(saved.status, "won");
-      assert.deepEqual(await tx.select().from(alphaBalancesTable), moneyBefore);
-      assert.deepEqual(await tx.select().from(alphaTreasuriesTable), treasuryBefore);
-      assert.deepEqual(await tx.select().from(alphaTreasuryTransactionsTable), logsBefore);
+      const [secondSaved] = await tx.select().from(alphaAuctionBidsTable).where(and(
+        eq(alphaAuctionBidsTable.auctionId, second.id), eq(alphaAuctionBidsTable.userId, "winner"),
+      ));
+      assert.ok(secondSaved?.walletCiphertext);
+      assert.deepEqual(decryptAuctionWallet(secondSaved.walletCiphertext,
+        walletContext("isolated", second.id, "winner")), secondWallet);
+      assert.throws(() => decryptAuctionWallet(saved.walletCiphertext!,
+        walletContext("isolated", second.id, "winner")));
+      assert.throws(() => decryptAuctionWallet(saved.walletCiphertext!,
+        walletContext("isolated", auction.id, "loser")));
+      await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 300, wallet, tx),
+        /no longer accepting/);
 
       const [empty] = await tx.insert(alphaAuctionsTable).values({
         guildId: "isolated", creatorId: "staff", title: "No valid bids", projectX: "No X",
@@ -162,7 +175,14 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
         imageUrl: auction.imageUrl,
       }).returning();
       assert.ok(recover);
-      await placeAuctionBid("isolated", recover.id, "winner", 100, wallet, tx);
+      const btcWallet = { network: "btc" as const, address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa" };
+      await placeAuctionBid("isolated", recover.id, "winner", 100, btcWallet, tx);
+      const [btcBid] = await tx.select().from(alphaAuctionBidsTable).where(and(
+        eq(alphaAuctionBidsTable.auctionId, recover.id), eq(alphaAuctionBidsTable.userId, "winner"),
+      ));
+      assert.ok(btcBid?.walletCiphertext);
+      assert.deepEqual(decryptAuctionWallet(btcBid.walletCiphertext,
+        walletContext("isolated", recover.id, "winner")), btcWallet);
       await tx.update(alphaAuctionsTable).set({ endsAt: new Date(Date.now() - 1000) })
         .where(eq(alphaAuctionsTable.id, recover.id));
       // Execute the same deadline-scan -> settlement -> outbox steps used at bot startup.
@@ -180,7 +200,7 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
       await restartedWorker();
       assert.equal(posted.length, 3);
       assert.match(posted[2]?.embeds[0]?.data.description ?? "", /Recover on startup/);
-      assert.ok(JSON.stringify(posted[2]).includes("Provide Wallet"));
+      assert.ok(!JSON.stringify(posted[2]).includes("Provide Wallet"));
       assert.equal((await getOpenAuctionsDue("isolated", new Date(), tx)).length, 0);
       assert.equal((await tx.select().from(alphaAuctionAnnouncementsTable)
         .where(eq(alphaAuctionAnnouncementsTable.auctionId, empty.id)))[0]?.status, "no-winners");

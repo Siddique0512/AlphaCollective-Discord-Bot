@@ -47,10 +47,11 @@ The existing maintenance loop sends pending announcements to channel
 `1563771405957337198`; grant the bot View Channel, Send Messages and Embed Links.
 Winners are mentioned using `<@USER_ID>` and only those users may be pinged.
 Other auction/entries mentions render without adding notification spam.
-The announcement includes the saved title/banner, winning amounts, top valid bids,
-and a **Provide Wallet** button. That button privately asks winners to provide or
-confirm an EVM/Solana/BTC receiving address; only the winning member can save their
-own address for that auction. Confirmation never places another bid or moves Alpha$.
+The announcement includes the saved title/banner, winning amounts and top valid bids.
+Wallets are collected only on the bidding amount form, before accepting the bid.
+There is no winner-only **Provide Wallet** button or post-win wallet update flow.
+Old buttons and already-open post-win forms receive a private rejection without
+changing stored wallets. Automatic settlement and delivery behavior is unchanged.
 Up to 100 winners are delivered as four bounded pages, with progress persisted
 per page. The next page is sent on a later maintenance tick.
 

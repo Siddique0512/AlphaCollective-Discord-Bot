@@ -58,6 +58,35 @@ test("legacy forms and wrong-network addresses fail privately before any bid can
   }
 });
 
+test("the amount modal refuses blank, malformed and network-mismatched wallets for every network", async () => {
+  for (const [network, address] of [
+    ["evm", ""], ["solana", ""], ["btc", ""],
+    ["evm", "0x123"], ["solana", "invalid"], ["btc", "invalid"],
+    ["btc", "0x52908400098527886E0F7030069857D2E4169EE7"],
+  ]) {
+    const f = interaction(`alpha-auction:submit:${network}:12`, "guild", address);
+    await handleAuctionModal(f.mock as unknown as ModalSubmitInteraction, client, "guild", logger);
+    assert.equal(f.mock.deferred, true);
+    assert.match(f.replies[0]?.content ?? "", /wallet|address/i);
+    assert.ok(!f.replies[0]?.content?.includes("is reserved"));
+  }
+});
+
+test("old winner-only buttons and already-open post-win forms are privately rejected without database access", async () => {
+  for (const action of ["winner-wallet:12", "winner-network:evm:12", "winner-submit:evm:12"]) {
+    const f = interaction(`alpha-auction:${action}`, "guild",
+      "0x52908400098527886E0F7030069857D2E4169EE7");
+    if (action.startsWith("winner-submit")) {
+      await handleAuctionModal(f.mock as unknown as ModalSubmitInteraction, client, "guild", logger);
+    } else {
+      await handleAuctionButton(f.mock as unknown as ButtonInteraction, client, "guild", logger);
+    }
+    assert.equal(f.mock.deferred, false);
+    assert.equal(f.replies[0]?.flags, MessageFlags.Ephemeral);
+    assert.match(f.replies[0]?.content ?? "", /Post-win wallet collection is no longer available/);
+  }
+});
+
 test("non-staff cannot access auction results or private winner wallet exports", async () => {
   const f = interaction("");
   const mock = { ...f.mock, memberPermissions: new PermissionsBitField(),

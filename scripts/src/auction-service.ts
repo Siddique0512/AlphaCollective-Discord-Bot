@@ -690,32 +690,6 @@ export async function cancelAuction(guildId: string, auctionId: number) {
   });
 }
 
-/** Wallet fulfillment only: never changes Alpha$, bid amounts or settlement records. */
-export async function saveWinnerWallet(
-  guildId: string, auctionId: number, userId: string, wallet: AuctionWallet,
-  database: Pick<typeof db, "transaction"> = db,
-) {
-  try {
-    const valid = validateAuctionWallet(wallet.network, wallet.address);
-    const encrypted = encryptAuctionWallet(valid, walletContext(guildId, auctionId, userId));
-    return await database.transaction(async tx => {
-      const [auction] = await tx.select().from(alphaAuctionsTable).where(and(
-        eq(alphaAuctionsTable.guildId, guildId), eq(alphaAuctionsTable.id, auctionId),
-      )).for("update").limit(1);
-      if (!auction || auction.status !== "completed") throw new AuctionError("This auction has no settled winners yet.");
-      const [bid] = await tx.update(alphaAuctionBidsTable).set({
-        walletNetwork: valid.network, walletCiphertext: encrypted, updatedAt: new Date(),
-      }).where(and(eq(alphaAuctionBidsTable.auctionId, auctionId),
-        eq(alphaAuctionBidsTable.userId, userId), eq(alphaAuctionBidsTable.status, "won"))).returning();
-      if (!bid) throw new AuctionError("Only a winning member can submit their receiving wallet.");
-      return bid;
-    });
-  } catch (error) {
-    if (error instanceof WalletError) throw new AuctionError(error.message);
-    throw error;
-  }
-}
-
 export async function getTreasuryBalance(guildId: string) {
   const [treasury] = await db
     .select({ balance: alphaTreasuriesTable.balance })

@@ -584,6 +584,7 @@ async function main() {
     if (
       interaction.isModalSubmit() &&
       (interaction.customId.startsWith(`${auctionButtonPrefix}:submit:`) ||
+        // Retired forms are routed only to a private rejection, never collection.
         interaction.customId.startsWith(`${auctionButtonPrefix}:winner-submit:`))
     ) {
       dispatchInteraction(interaction, () =>

@@ -236,19 +236,14 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
         { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
         { name: "Top Bids", value: topBids.map((bid, index) =>
           `${index + 1}. <@${bid.userId}> — ${bid.amount.toLocaleString()} Alpha$`).join("\n") || "No valid bids." },
-        { name: "Required Receiving Wallet",
-          value: "Winners: provide or confirm your EVM, Solana, or BTC address using **Provide Wallet** below. Never share a seed phrase or private key." },
       )
       .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
     const image = savedAuctionImageUrl(auction.imageUrl);
     if (image) embed.setImage(image);
     // Mention entities render in the embed; only these winners may be pinged in content.
     const content = slice.length ? `Congratulations ${slice.map(bid => `<@${bid.userId}>`).join(" ")}!` : undefined;
-    return { content, embeds: [embed], components: [
-      new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder()
-        .setCustomId(`${auctionButtonPrefix}:winner-wallet:${auction.id}`)
-        .setLabel("Provide Wallet").setStyle(ButtonStyle.Primary)),
-    ], allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
+    return { content, embeds: [embed], components: [],
+      allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
   });
 }
 

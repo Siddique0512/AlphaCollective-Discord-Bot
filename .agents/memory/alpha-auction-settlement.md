@@ -11,7 +11,7 @@ Auction bids reserve the full bid while active. Losing, cancelled, and withdrawn
 
 Announce settled winners automatically, never require a manual results command.
 Close empty auctions without a winner announcement. Include top valid bids and
-ask winners to provide or confirm their receiving wallet privately. The owner
+collect receiving wallets on the bidding amount page, not after winning. The owner
 explicitly removed the auction list/result(s) slash menus; retain staff results
 only through the permission-checked internal interface.
 

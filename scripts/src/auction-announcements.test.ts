@@ -71,10 +71,9 @@ test("100 winners fit four bounded pages with banner, bid, auction name and winn
     assert.equal(page.allowedMentions.users.length, 25);
     assert.deepEqual(page.allowedMentions.parse, []);
     assert.ok(!JSON.stringify(page).includes("wallet_ciphertext"));
-    const button = page.components[0]?.components[0]?.toJSON();
-    assert.ok(button && "custom_id" in button);
-    assert.equal(button.custom_id, "alpha-auction:winner-wallet:17");
-    assert.ok(JSON.stringify(page).includes("EVM, Solana, or BTC"));
+    assert.deepEqual(page.components, []);
+    assert.ok(!JSON.stringify(page).includes("Provide Wallet"));
+    assert.ok(!embed.fields?.some(field => field.name === "Required Receiving Wallet"));
   }
 });
 

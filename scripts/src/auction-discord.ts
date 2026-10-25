@@ -29,7 +29,6 @@ import {
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
 import { buildBidModal, buildWalletNetworkMessage } from "./auction-bid-form";
-import { handleWinnerWalletInteraction } from "./auction-winner-wallet";
 import { decryptAuctionWallet, validateAuctionWallet, walletContext, WalletError } from "./auction-wallet";
 import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
 import { resolveSavedAuctionImage, sendWithOptionalAuctionImage } from "./auction-image";
@@ -414,7 +413,7 @@ export async function handleAuctionButton(
   guildId: string,
   logger: Logger,
 ) {
-  if (await handleWinnerWalletInteraction(interaction, guildId)) return;
+  if (await rejectRetiredWinnerWallet(interaction)) return;
   const walletMatch = new RegExp(`^${auctionButtonPrefix}:bid-wallet:(evm|solana|btc):(\\d+)$`)
     .exec(interaction.customId);
   if (walletMatch) {
@@ -555,7 +554,7 @@ export async function handleAuctionModal(
   guildId: string,
   logger: Logger,
 ) {
-  if (await handleWinnerWalletInteraction(interaction, guildId)) return;
+  if (await rejectRetiredWinnerWallet(interaction)) return;
   const match = new RegExp(
     `^${auctionButtonPrefix}:submit:(?:(evm|solana|btc):)?(\\d+)$`,
   ).exec(interaction.customId);
@@ -603,6 +602,17 @@ export async function handleAuctionModal(
   } catch (error) {
     await sendError(interaction, error instanceof WalletError ? new AuctionError(error.message) : error, logger);
   }
+}
+
+// Old Discord messages/forms can outlive a release. Reject them without reading
+// or changing any saved wallet, balance, bid or auction.
+async function rejectRetiredWinnerWallet(interaction: ButtonInteraction | ModalSubmitInteraction) {
+  if (!/^alpha-auction:winner-(?:wallet|network|submit):/.test(interaction.customId)) return false;
+  await interaction.reply({
+    content: "Post-win wallet collection is no longer available. A valid receiving wallet is required on the bid amount form before a bid can be accepted.",
+    flags: MessageFlags.Ephemeral,
+  });
+  return true;
 }
 
 export function startAuctionMaintenance(
