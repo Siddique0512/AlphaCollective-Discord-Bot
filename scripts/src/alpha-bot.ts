@@ -58,6 +58,7 @@ import { acquireBotInstanceLock } from "./bot-instance-lock";
 import { inspectProductionDatabase } from "./production-preflight";
 import { startMintAlerts } from "./mint-worker";
 import { syncRetiredCommands } from "./command-retirement";
+import { chatRewardIntents, startChatRewards } from "./chat-reward-listener";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -75,11 +76,12 @@ const clientId = requiredEnv("DISCORD_CLIENT_ID");
 const guildId = requiredEnv("DISCORD_GUILD_ID");
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, ...chatRewardIntents],
 });
 let stopAuctionMaintenance: (() => void) | undefined;
 let stopRaidMaintenance: (() => void) | undefined;
 let stopMintAlerts: (() => Promise<void>) | undefined;
+let stopChatRewards: (() => Promise<void>) | undefined;
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
 
@@ -673,6 +675,8 @@ async function main() {
     );
   });
 
+  stopChatRewards = await startChatRewards(client, guildId, logger);
+  gatewayStartupAbort.signal.throwIfAborted();
   await client.login(token);
   await ready;
   await registerBalanceCommand();
@@ -715,6 +719,7 @@ function shutdown(signal: string): Promise<void> {
     stopRaidMaintenance?.();
     await stopMintAlerts?.();
     await client.destroy();
+    await stopChatRewards?.();
     releaseInstanceLock?.();
     await pool.end();
   })();
@@ -765,7 +770,7 @@ if (process.argv.includes("--preflight")) {
   if (gatewayStartupAbort.signal.aborted) return;
   logger.fatal(
     { err: error, guildId },
-    "AlphaCollective bot failed to start. Check the token, database, and Server Members intent.",
+    "AlphaCollective bot failed to start. Check the token, database, and Server Members / Message Content intents.",
   );
   await shutdown("startup_failure").catch((closeError: unknown) => {
     logger.error({ err: closeError }, "Could not close the database pool.");
