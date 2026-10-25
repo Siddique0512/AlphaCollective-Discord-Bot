@@ -32,11 +32,13 @@ import { parseAuctionEndTime } from "./auction-domain";
 import { buildBidModal, buildWalletNetworkMessage } from "./auction-bid-form";
 import { decryptAuctionWallet, validateAuctionWallet, walletContext, WalletError } from "./auction-wallet";
 import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
+import { resolveSavedAuctionImage, sendWithOptionalAuctionImage } from "./auction-image";
 import {
   auctionButtonPrefix,
   buildAuctionListMessage,
   buildAuctionMessage,
   buildAuctionResultsMessage,
+  buildWinningBidDetails,
   buildEntriesMessage,
   buildTreasuryMessage,
   type AuctionBidDisplay,
@@ -125,7 +127,7 @@ async function updateAuctionMessage(
   const channel = await client.channels.fetch(auction.channelId);
   if (!channel?.isTextBased() || !("messages" in channel)) return;
   const message = await channel.messages.fetch(auction.messageId).catch(() => undefined);
-  if (message) await message.edit(payload);
+  if (message) await sendWithOptionalAuctionImage(payload, value => message.edit(value));
 }
 
 function validateImageUrl(value: string | null): string | null {
@@ -232,7 +234,7 @@ async function createAuctionFromCommand(
       throw new AuctionError("I can't post the auction in this channel.");
     }
     const payload = buildAuctionMessage(auction, []);
-    const message = await channel.send(payload);
+    const message = await sendWithOptionalAuctionImage(payload, async value => await channel.send(value));
     await saveAuctionMessage(guildId, auction.id, message.id);
     await interaction.editReply(
       `Auction **#${auction.id}** is live: ${message.url}\nBurn: ${auction.burnPercentage}% · Treasury: ${auction.treasuryPercentage}%.`,
@@ -348,10 +350,10 @@ async function handleAuctionSubcommand(
         : auction.status === "completed"
           ? allBids.filter((bid) => bid.status === "won" || bid.status === "lost").length
           : allBids.filter((bid) => bid.status === "cancelled").length;
-    await interaction.editReply({
+    await sendWithOptionalAuctionImage({
       embeds: [
         buildAuctionResultsMessage(
-          auction,
+          { ...auction, imageUrl: await resolveSavedAuctionImage(auction.imageUrl) ?? null },
           await decorateBids(client, guildId, bids),
           totalEntries,
         ),
@@ -369,7 +371,7 @@ async function handleAuctionSubcommand(
             }
           })].join("\n")), { name: `auction-${auctionId}-winner-wallets.txt` })] : [],
       allowedMentions: { parse: [] },
-    });
+    }, value => interaction.editReply(value));
   }
 }
 
@@ -511,9 +513,13 @@ export async function handleAuctionButton(
               : bid.status === "lost"
                 ? "refunded after the auction ended"
                 : "cancelled and refunded";
-        await interaction.editReply(
-          `Your latest bid was **${bid.amount.toLocaleString()} Alpha$** (${disposition}).`,
-        );
+        await sendWithOptionalAuctionImage({
+          content: `Your latest bid was **${bid.amount.toLocaleString()} Alpha$** (${disposition}).`,
+          embeds: bid.status === "won" ? [buildWinningBidDetails({
+            ...auction, imageUrl: await resolveSavedAuctionImage(auction.imageUrl) ?? null,
+          }, bid)] : [],
+          allowedMentions: { parse: [] },
+        }, value => interaction.editReply(value));
       }
       return;
     }

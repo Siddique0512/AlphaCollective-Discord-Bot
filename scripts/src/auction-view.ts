@@ -11,6 +11,7 @@ import type {
 } from "@workspace/db";
 import { embedBorderColor } from "./embed-theme";
 import { splitWinningBid } from "./auction-domain";
+import { savedAuctionImageUrl } from "./auction-image";
 
 export const auctionButtonPrefix = "alpha-auction";
 
@@ -138,7 +139,8 @@ export function buildAuctionMessage(
           : "Auction ended with no winning bids.",
     });
   }
-  if (auction.imageUrl) embed.setImage(auction.imageUrl);
+  const image = savedAuctionImageUrl(auction.imageUrl);
+  if (image) embed.setImage(image);
 
   return {
     embeds: [embed],
@@ -225,7 +227,8 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
         { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
       )
       .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
-    if (auction.imageUrl) embed.setImage(auction.imageUrl);
+    const image = savedAuctionImageUrl(auction.imageUrl);
+    if (image) embed.setImage(image);
     // Mention entities render in the embed; only these winners may be pinged in content.
     const content = slice.length ? `Congratulations ${slice.map(bid => `<@${bid.userId}>`).join(" ")}!` : undefined;
     return { content, embeds: [embed], allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
@@ -259,6 +262,18 @@ export function buildAuctionResultsMessage(
   totalEntries?: number,
 ) {
   return buildAuctionMessage(auction, bids, totalEntries).embeds[0]!;
+}
+
+export function buildWinningBidDetails(auction: AlphaAuction, bid: AuctionBidDisplay) {
+  const embed = new EmbedBuilder().setColor(embedBorderColor)
+    .setTitle("Your Winning Bid")
+    .setDescription(`**${escapeMarkdown(auction.title)}**\n<@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$**`)
+    .addFields({ name: "Spot Type", value: auction.spotType },
+      { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury` })
+    .setFooter({ text: `AlphaCollective · Auction #${auction.id}` });
+  const image = savedAuctionImageUrl(auction.imageUrl);
+  if (image) embed.setImage(image);
+  return embed;
 }
 
 export function buildTreasuryMessage(

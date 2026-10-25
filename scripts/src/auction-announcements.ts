@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { alphaAuctionAnnouncementsTable as announcements, db, type AlphaAuction } from "@workspace/db";
 import { buildAuctionWinnerPages, type AuctionBidDisplay } from "./auction-view";
+import { resolveSavedAuctionImage, sendWithOptionalAuctionImage } from "./auction-image";
 
 export type AnnouncementRow = typeof announcements.$inferSelect;
 type Payload = ReturnType<typeof buildAuctionWinnerPages>[number];
@@ -50,7 +51,7 @@ export async function dispatchAuctionAnnouncements(guildId: string, deps: {
   destination(row: AnnouncementRow): Promise<{ send(payload: Payload & {
     nonce: string; enforceNonce: boolean;
   }): Promise<{ id: string }> }>;
-  banner?(auction: AlphaAuction): Promise<string | undefined>;
+  image?(savedUrl: string | null): Promise<string | undefined>;
   report(auctionId: number, uncertain: boolean): void;
 }) {
   for (const row of await deps.outbox.pending(guildId)) {
@@ -58,16 +59,20 @@ export async function dispatchAuctionAnnouncements(guildId: string, deps: {
     try {
       const auction = await deps.auction(row.auctionId);
       if (!auction || auction.guildId !== guildId || auction.status !== "completed") continue;
-      const imageUrl = await deps.banner?.(auction);
-      const pages = buildAuctionWinnerPages({ ...auction, imageUrl: imageUrl ?? auction.imageUrl },
+      const destination = await deps.destination(row);
+      // An optional banner can never block a financially settled announcement.
+      const imageUrl = await (deps.image ?? resolveSavedAuctionImage)(auction.imageUrl).catch(() => undefined);
+      const pages = buildAuctionWinnerPages({
+        ...auction, imageUrl: imageUrl === auction.imageUrl ? imageUrl ?? null : null,
+      },
         await deps.bids(row.auctionId));
       const payload = pages[row.nextPage];
       if (!payload) throw new Error("Invalid winner announcement page.");
-      const destination = await deps.destination(row);
       if (!await deps.outbox.claim(row)) continue;
       claimed = true;
-      const message = await destination.send({ ...payload,
-        nonce: `acw-${row.auctionId}-${row.nextPage}`, enforceNonce: true });
+      const sendPayload = { ...payload,
+        nonce: `acw-${row.auctionId}-${row.nextPage}`, enforceNonce: true };
+      const message = await sendWithOptionalAuctionImage(sendPayload, value => destination.send(value));
       await deps.outbox.delivered(row, message.id, row.nextPage === pages.length - 1);
     } catch {
       if (claimed) await deps.outbox.uncertain(row).catch(() => undefined);

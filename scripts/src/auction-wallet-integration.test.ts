@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, pool, alphaAuctionsTable, alphaAuctionBidsTable, alphaBalancesTable,
   alphaTreasuriesTable, alphaTreasuryTransactionsTable, alphaAuctionAnnouncementsTable } from "@workspace/db";
 import { placeAuctionBid, settleAuction } from "./auction-service";
 import { decryptAuctionWallet, walletContext } from "./auction-wallet";
-import { PostgresAuctionOutbox } from "./auction-announcements";
+import { PostgresAuctionOutbox, dispatchAuctionAnnouncements } from "./auction-announcements";
+import { resolveSavedAuctionImage } from "./auction-image";
+import { buildAuctionWinnerPages } from "./auction-view";
 
 after(() => pool.end());
 const wallet = { network: "evm" as const, address: "0x52908400098527886E0F7030069857D2E4169EE7" };
@@ -38,6 +40,7 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
         guildId: "isolated", creatorId: "staff", title: "Test", projectX: "@test", description: "Test",
         spots: 1, spotType: "WL", endsAt: new Date(Date.now() + 60000), minBid: 100, minIncrement: 5,
         channelId: "origin",
+        imageUrl: "https://images.example.org/project-one.png",
       }).returning();
       assert.ok(auction);
       await tx.insert(alphaBalancesTable).values([
@@ -75,9 +78,55 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
       const [pending] = await outbox.pending("isolated"); assert.ok(pending);
       assert.equal(await outbox.claim(pending), true);
       assert.equal(await new PostgresAuctionOutbox(tx).claim(pending), false);
-      await outbox.delivered(pending, "mock-discord-message", true);
+      // Reset only this temporary test claim, then simulate a new worker loading persisted records.
+      await tx.update(alphaAuctionAnnouncementsTable).set({ status: "pending" })
+        .where(eq(alphaAuctionAnnouncementsTable.auctionId, auction.id));
+      const posted: ReturnType<typeof buildAuctionWinnerPages>[number][] = [];
+      const checkedImages: Array<string | null> = [];
+      const restartedWorker = () => dispatchAuctionAnnouncements("isolated", {
+        outbox: new PostgresAuctionOutbox(tx),
+        async auction(id) {
+          return (await tx.select().from(alphaAuctionsTable).where(and(
+            eq(alphaAuctionsTable.id, id), eq(alphaAuctionsTable.guildId, "isolated"),
+          )))[0];
+        },
+        bids: id => tx.select().from(alphaAuctionBidsTable).where(eq(alphaAuctionBidsTable.auctionId, id)),
+        async image(saved) {
+          checkedImages.push(saved);
+          return resolveSavedAuctionImage(saved, async () => ({ status: 200, type: "image/png" }));
+        },
+        async destination(row) {
+          assert.equal(row.channelId, "1563771405957337198");
+          return { async send(payload) {
+            posted.push(payload);
+            return { id: `mock-discord-message-${posted.length}` };
+          } };
+        },
+        report() { assert.fail("Mocked winner delivery must succeed."); },
+      });
+      await restartedWorker();
+      assert.equal(posted[0]?.embeds[0]?.data.image?.url, auction.imageUrl);
+      assert.match(posted[0]?.embeds[0]?.data.description ?? "", /<@winner>.*200 Alpha\$/);
+      assert.ok(!JSON.stringify(posted).includes(wallet.address));
       assert.deepEqual(await new PostgresAuctionOutbox(tx).pending("isolated"), []);
-      assert.deepEqual((await tx.select().from(alphaAuctionAnnouncementsTable))[0]?.messageIds, ["mock-discord-message"]);
+      assert.deepEqual((await tx.select().from(alphaAuctionAnnouncementsTable))[0]?.messageIds, ["mock-discord-message-1"]);
+
+      const [second] = await tx.insert(alphaAuctionsTable).values({
+        guildId: "isolated", creatorId: "staff", title: "Second project", projectX: "No X lookup",
+        description: "Separate saved image", spots: 1, spotType: "WL",
+        endsAt: new Date(Date.now() + 60000), minBid: 100, minIncrement: 5, channelId: "origin",
+        imageUrl: "https://images.example.org/project-two.png",
+      }).returning();
+      assert.ok(second);
+      await placeAuctionBid("isolated", second.id, "winner", 100, wallet, tx);
+      await settleAuction("isolated", second.id, true, tx);
+      await restartedWorker();
+      await restartedWorker(); // Already sent: no replay after another restart.
+      assert.equal(posted.length, 2);
+      assert.equal(posted[1]?.embeds[0]?.data.image?.url, second.imageUrl);
+      assert.deepEqual(checkedImages, [auction.imageUrl, second.imageUrl]);
+      assert.equal((await tx.select().from(alphaAuctionsTable)
+        .where(eq(alphaAuctionsTable.id, auction.id)))[0]?.imageUrl, auction.imageUrl);
       throw rollback;
     }), error => error === rollback);
   } finally {

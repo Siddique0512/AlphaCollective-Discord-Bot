@@ -53,12 +53,24 @@ blind replay: rows marked `sending`/`uncertain` need owner review against the
 Discord channel before an approved state correction. This prioritizes avoiding
 duplicate winner pings. It does not roll back a completed financial settlement.
 
-## X banners
+## Saved auction banners — no X access required
 
-Automatic fetching is not active until the supported X connection is wired and
-verified. No project identity is guessed from a plain project name. A supplied
-HTTPS banner remains a fallback; unavailable banners must not block bids or
-settlement. X connection setup is the remaining implementation step.
+The `image` command option is saved as `alpha_auctions.image_url`. Auction embeds,
+winner announcements, `/auction results`, and a winner's **Show My Bid** details
+reuse that auction's exact saved URL. There is no X lookup, API token, image
+replacement, or request to upload the image again. The worker reloads the correct
+auction by guild and auction ID after restarts; it does not use a global banner.
+
+An optional read-only image probe checks HTTPS, a successful image response and
+bounded redirects before displaying it. DNS/socket pinning rejects private,
+loopback, link-local and reserved addresses to prevent server-side request forgery.
+Only headers are inspected; the full image is not downloaded. Missing images,
+HTTP failures, timeouts and unsafe URLs omit the image without blocking delivery.
+The saved database field is never cleared or overwritten after a failed probe.
+
+If Discord definitively rejects an image URL before creating the message, the
+announcement retries once without an image. Timeouts/ambiguous sends are never
+retried automatically, preserving duplicate protection.
 
 ## Testing
 

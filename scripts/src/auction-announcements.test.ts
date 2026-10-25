@@ -38,6 +38,7 @@ function fixture() {
     outbox,
     async auction() { return auction; },
     async bids() { return winners; },
+    async image(savedUrl: string | null) { return savedUrl ?? undefined; },
     async destination(row: AnnouncementRow) {
       assert.equal(row.channelId, "1563771405957337198");
       return { async send(payload: unknown) { messages.push(payload); return { id: `msg-${messages.length}` }; } };
@@ -127,4 +128,43 @@ test("another server or a non-completed auction cannot produce an announcement",
     await dispatchAuctionAnnouncements("guild", { ...f.deps, async auction() { return { ...auction, ...patch }; } });
     assert.equal(f.messages.length, 0);
   }
+});
+
+test("missing, failed or replaced images never prevent winner delivery or overwrite auction data", async () => {
+  for (const mode of ["missing", "failure", "replacement"]) {
+    const f = fixture();
+    await dispatchAuctionAnnouncements("guild", { ...f.deps,
+      async image() {
+        if (mode === "failure") throw new Error("Image unavailable");
+        return mode === "replacement" ? "https://images.example.org/unrelated.png" : undefined;
+      },
+    });
+    assert.equal(f.messages.length, 1);
+    assert.equal((f.messages[0] as { embeds: Array<{ data: { image?: unknown } }> }).embeds[0]?.data.image, undefined);
+    assert.equal(f.outbox.row.nextPage, 1);
+    assert.equal(auction.imageUrl, "https://pbs.twimg.com/banner.jpg");
+    assert.deepEqual(f.reports, []);
+  }
+});
+
+test("Discord's definitive image rejection falls back once and records only the successful message", async () => {
+  const f = fixture();
+  let attempts = 0;
+  await dispatchAuctionAnnouncements("guild", { ...f.deps,
+    async destination() {
+      return { async send(payload) {
+        attempts++;
+        if (attempts === 1) throw { status: 400, code: 50035,
+          rawError: { errors: { embeds: { "0": { image: { url: {} } } } } } };
+        assert.equal(payload.embeds[0]?.data.image, undefined);
+        assert.ok(payload.embeds[0]?.data.description?.includes(auction.title));
+        assert.deepEqual(payload.allowedMentions.users, winners.slice(0, 25).map(bid => bid.userId));
+        return { id: "without-image" };
+      } };
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(f.outbox.row.messageIds, ["without-image"]);
+  assert.equal(f.outbox.row.nextPage, 1);
+  assert.deepEqual(f.reports, []);
 });
