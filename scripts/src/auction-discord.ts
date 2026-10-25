@@ -165,7 +165,7 @@ async function sendError(
       : diagnostic.stage === "bid-network-modal"
         ? "The bidding form could not be opened. No bid was placed. Please try opening Bid again."
         : diagnostic.stage?.startsWith("winner-wallet")
-          ? "The wallet action could not be confirmed. Open My Winning Bid to check your submission status, or ask authorized staff for help."
+          ? "The wallet action could not be confirmed. Open Submit Wallet to check your submission status, or ask authorized staff for help."
         : "The auction action could not be confirmed. Check Show My Bid and your balance before retrying.";
   const reply = { content, flags: MessageFlags.Ephemeral as const };
   if (interaction.deferred) {

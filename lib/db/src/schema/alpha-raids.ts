@@ -22,6 +22,7 @@ export const alphaRaidsTable = pgTable(
     postUrl: text("post_url").notNull(),
     postId: text("post_id").notNull(),
     task: text("task").notNull().default("LIKE+COMMENT"),
+    assignRoleId: text("assign_role_id"),
     reward: integer("reward").notNull(),
     totalPool: integer("total_pool").notNull(),
     remainingPool: integer("remaining_pool").notNull(),

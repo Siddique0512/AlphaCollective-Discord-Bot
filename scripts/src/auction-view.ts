@@ -219,8 +219,6 @@ export function buildEntriesMessage(
 }
 
 export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidDisplay[]) {
-  const topBids = [...bids].filter(bid => ["won", "lost"].includes(bid.status))
-    .sort((a, b) => b.amount - a.amount || a.userId.localeCompare(b.userId)).slice(0, 10);
   const winners = [...bids].filter(bid => bid.status === "won")
     .sort((a, b) => b.amount - a.amount || a.userId.localeCompare(b.userId));
   const count = Math.max(1, Math.ceil(winners.length / 25));
@@ -228,16 +226,14 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
     const slice = winners.slice(page * 25, (page + 1) * 25);
     const embed = new EmbedBuilder().setColor(embedBorderColor)
       .setTitle("🏆 Auction Winners Announced!")
-      .setDescription(`**${escapeMarkdown(auction.title)}**\n\n${slice.length
+      .setDescription(`**${escapeMarkdown(auction.title)}**\n\n**Winners Details**\n${slice.length
         ? slice.map((bid, index) => `${page * 25 + index + 1}. <@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$**`).join("\n")
         : "This auction ended with no winning bids."}`)
       .addFields(
         { name: "Spot Type", value: auction.spotType, inline: true },
         { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
-        { name: "Top Bids", value: topBids.map((bid, index) =>
-          `${index + 1}. <@${bid.userId}> — ${bid.amount.toLocaleString()} Alpha$`).join("\n") || "No valid bids." },
         ...(slice.length ? [{ name: "Private Wallet Collection",
-          value: "Winners: click **My Winning Bid**, then **Submit Wallet** privately. Authorized staff: use **Winner Wallet** for private fulfillment details." }] : []),
+          value: "Winners: click **Submit Wallet** to provide your wallet privately. Authorized staff: use **Winner Wallet** for private fulfillment details." }] : []),
       )
       .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
     const image = savedAuctionImageUrl(auction.imageUrl);
@@ -247,9 +243,9 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
     return { content, embeds: [embed], components: slice.length ? [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:winner-details:${auction.id}`)
-          .setLabel("My Winning Bid").setStyle(ButtonStyle.Primary),
+          .setLabel("Submit Wallet").setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:winner-wallets:${auction.id}`)
-          .setLabel("View Winner Wallet").setStyle(ButtonStyle.Secondary),
+          .setLabel("Winner Wallet").setStyle(ButtonStyle.Secondary),
       ),
     ] : [],
       allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };

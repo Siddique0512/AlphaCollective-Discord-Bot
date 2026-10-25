@@ -57,6 +57,11 @@ export function raidCommand() {
             .setName("channel")
             .setDescription("Public channel for this raid (defaults to this channel)")
             .addChannelTypes(ChannelType.GuildText),
+        )
+        .addRoleOption((option) =>
+          option
+            .setName("assign_role")
+            .setDescription("Optional role to assign after a member's proof is approved"),
         ),
     )
     .addSubcommand((subcommand) =>
@@ -95,6 +100,16 @@ export function raidCommand() {
             .setName("deadline")
             .setDescription("New duration or ISO date-time with timezone")
             .setMaxLength(100),
+        )
+        .addRoleOption((option) =>
+          option
+            .setName("assign_role")
+            .setDescription("Role to assign after approval"),
+        )
+        .addBooleanOption((option) =>
+          option
+            .setName("clear_assign_role")
+            .setDescription("Remove the raid's currently assigned role"),
         ),
     )
     .addSubcommand((subcommand) =>

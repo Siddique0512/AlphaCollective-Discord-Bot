@@ -42,6 +42,9 @@ export function buildRaidEmbed(raid: AlphaRaid) {
         name: "Deadline",
         value: `<t:${Math.floor(raid.endsAt.getTime() / 1000)}:R> · <t:${Math.floor(raid.endsAt.getTime() / 1000)}:f>`,
       },
+      ...(raid.assignRoleId
+        ? [{ name: "Approval Role", value: "Assigned after a member is approved." }]
+        : []),
     )
     .setFooter({
       text: "Complete the listed X tasks · Click Verify Completion · Submit the requested proof",

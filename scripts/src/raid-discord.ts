@@ -11,6 +11,7 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Client,
+  type Guild,
   type ModalSubmitInteraction,
   type PermissionsBitField,
 } from "discord.js";
@@ -117,6 +118,40 @@ function isStaff(interaction: ChatInputCommandInteraction) {
   return Boolean(
     interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
   );
+}
+
+export async function validateAssignableRaidRole(
+  guild: Guild | null,
+  roleId: string | null,
+) {
+  if (!roleId) return null;
+  if (!guild || roleId === guild.id) {
+    throw new RaidError("Choose a standard role from this server.");
+  }
+  const role = await guild.roles.fetch(roleId);
+  if (!role || role.managed) {
+    throw new RaidError("Choose a standard role from this server.");
+  }
+  const botMember = await guild.members.fetchMe();
+  if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    throw new RaidError("The bot needs Manage Roles permission before this raid can assign a role.");
+  }
+  if (botMember.roles.highest.comparePositionTo(role) <= 0) {
+    throw new RaidError("Move the bot's highest role above the selected raid role.");
+  }
+  return role.id;
+}
+
+export async function assignApprovedRaidRole(
+  guild: Guild,
+  memberId: string,
+  roleId: string,
+  reason: string,
+) {
+  const role = await guild.roles.fetch(roleId);
+  if (!role) throw new Error("The configured raid role no longer exists.");
+  const member = await guild.members.fetch(memberId);
+  await member.roles.add(role, reason);
 }
 
 function hasModerationPermission(
@@ -252,6 +287,10 @@ export async function handleRaidCommand(
           | "LIKE+COMMENT"
           | "LIKE+REPOST"
           | "LIKE+COMMENT+REPOST",
+        assignRoleId: await validateAssignableRaidRole(
+          interaction.guild,
+          interaction.options.getRole("assign_role")?.id ?? null,
+        ),
         reward: interaction.options.getInteger("reward", true),
         totalPool: interaction.options.getInteger("pool", true),
         endsAt: parseAuctionEndTime(
@@ -285,18 +324,31 @@ export async function handleRaidCommand(
       const reward = interaction.options.getInteger("reward");
       const totalPool = interaction.options.getInteger("pool");
       const deadline = interaction.options.getString("deadline");
+      const assignRole = interaction.options.getRole("assign_role");
+      const clearAssignRole =
+        interaction.options.getBoolean("clear_assign_role") ?? false;
       if (
         postUrl === null &&
         reward === null &&
         totalPool === null &&
-        deadline === null
+        deadline === null &&
+        assignRole === null &&
+        !clearAssignRole
       ) {
         throw new RaidError("Provide at least one raid field to edit.");
+      }
+      if (assignRole && clearAssignRole) {
+        throw new RaidError("Choose a role or clear the current role, not both.");
       }
       if (postUrl !== null) changes.postUrl = postUrl;
       if (reward !== null) changes.reward = reward;
       if (totalPool !== null) changes.totalPool = totalPool;
       if (deadline !== null) changes.endsAt = parseAuctionEndTime(deadline);
+      if (assignRole) {
+        changes.assignRoleId = await validateAssignableRaidRole(interaction.guild, assignRole.id);
+      } else if (clearAssignRole) {
+        changes.assignRoleId = null;
+      }
       const raid = await editRaid(
         guildId,
         interaction.options.getInteger("raid_id", true),
@@ -478,6 +530,32 @@ export async function handleRaidDecisionButton(
       );
     }
 
+    let roleStatus = "No role assignment is configured.";
+    if (payment.assignRoleId) {
+      try {
+        const guild = await interaction.client.guilds.fetch(guildId);
+        await assignApprovedRaidRole(
+          guild,
+          payment.submission.userId,
+          payment.assignRoleId,
+          `Approved Raid #${decision.raidId}`,
+        );
+        roleStatus = "The configured role was assigned.";
+      } catch (error) {
+        roleStatus = "The reward was paid, but the configured role could not be assigned; check the bot's Manage Roles permission, role hierarchy, and member availability.";
+        logger.warn(
+          {
+            err: error,
+            guildId,
+            raidId: decision.raidId,
+            userId: payment.submission.userId,
+            roleId: payment.assignRoleId,
+          },
+          "Raid reward was paid, but role assignment failed.",
+        );
+      }
+    }
+
     try {
       const raid = await getRaid(guildId, decision.raidId);
       if (raid) {
@@ -505,7 +583,7 @@ export async function handleRaidDecisionButton(
         dmDelivered
           ? "A confirmation DM was sent."
           : "The reward was paid, but the member's DM is blocked or unavailable."
-      }`,
+      } ${roleStatus}`,
       flags: MessageFlags.Ephemeral,
     });
   } catch (error) {

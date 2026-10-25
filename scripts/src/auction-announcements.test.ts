@@ -74,7 +74,9 @@ test("100 winners fit four bounded pages with banner, bid, auction name and winn
     assert.deepEqual(page.components[0]?.components.map(button => {
       const data = button.toJSON(); return "label" in data ? data.label : undefined;
     }),
-      ["My Winning Bid", "View Winner Wallet"]);
+      ["Submit Wallet", "Winner Wallet"]);
+    assert.ok(!JSON.stringify(page).includes("Top Bids"));
+    assert.ok(JSON.stringify(page).includes("Winners Details"));
     assert.ok(!JSON.stringify(page).includes("Provide Wallet"));
     assert.ok(!embed.fields?.some(field => field.name === "Required Receiving Wallet"));
   }
@@ -146,14 +148,15 @@ test("empty completed auctions are silently closed and never ping or send a winn
   assert.equal(f.messages.length, 0);
 });
 
-test("winner announcements include the highest valid bids, excluding cancelled entries", () => {
+test("winner details include winners only, excluding non-winning and cancelled bids", () => {
   const pages = buildAuctionWinnerPages(auction, [winners[0]!,
     { userId: "runner-up", amount: 900, status: "lost" },
     { userId: "withdrawn", amount: 9999, status: "cancelled" }]);
-  const field = pages[0]?.embeds[0]?.data.fields?.find(item => item.name === "Top Bids");
-  assert.ok(field?.value.includes("<@runner-up>"));
-  assert.ok(!field?.value.includes("withdrawn"));
-  assert.match(field?.value ?? "", /^1\. <@100000000000000000>/);
+  const payload = JSON.stringify(pages[0]);
+  assert.ok(payload.includes("<@100000000000000000>"));
+  assert.ok(!payload.includes("<@runner-up>"));
+  assert.ok(!payload.includes("<@withdrawn>"));
+  assert.ok(!payload.includes("Top Bids"));
 });
 
 test("missing, failed or replaced images never prevent winner delivery or overwrite auction data", async () => {

@@ -81,6 +81,7 @@ export async function createRaid(input: {
   channelId?: string;
   postUrl: string;
   task: RaidTask;
+  assignRoleId?: string | null;
   reward: number;
   totalPool: number;
   endsAt: Date;
@@ -107,6 +108,7 @@ export async function createRaid(input: {
       postUrl: post.url,
       postId: post.postId,
       task: input.task,
+      assignRoleId: input.assignRoleId ?? null,
       reward: input.reward,
       totalPool: input.totalPool,
       remainingPool: input.totalPool,
@@ -182,6 +184,7 @@ export async function editRaid(
     reward: number;
     totalPool: number;
     endsAt: Date;
+    assignRoleId: string | null;
   }>,
 ) {
   return db.transaction(async (tx) => {
@@ -235,6 +238,9 @@ export async function editRaid(
       changesToApply.remainingPool = totalPool - paid;
     }
     if (changes.endsAt !== undefined) changesToApply.endsAt = changes.endsAt;
+    if (changes.assignRoleId !== undefined) {
+      changesToApply.assignRoleId = changes.assignRoleId;
+    }
 
     const [updated] = await tx
       .update(alphaRaidsTable)
@@ -636,7 +642,12 @@ export async function approveRaidSubmission(
       .where(eq(alphaRaidSubmissionsTable.id, submission.id))
       .returning();
     if (!updated) throw new RaidError("Submission could not be marked as paid.");
-    return { submission: updated, amount: raid.reward, balanceAfter };
+    return {
+      submission: updated,
+      amount: raid.reward,
+      balanceAfter,
+      assignRoleId: raid.assignRoleId,
+    };
   });
 }
 

@@ -5,8 +5,8 @@
 Bid → amount-only modal → existing auction/balance checks and fund reservation.
 No wallet is requested, validated, or saved while bidding.
 
-After settlement, **My Winning Bid** on the winner announcement opens a private
-response containing **Submit Wallet**. Winners can also use **Show My Bid** on
+After settlement, **Submit Wallet** on the winner announcement opens a private
+response containing the wallet submission controls. Winners can also use **Show My Bid** on
 the original auction message. Submit Wallet → private network choice
 (EVM / Solana / BTC mainnet) → required “Your EVM, Solana, or BTC address” field.
 Both button clicks and form submission recheck the authenticated member's

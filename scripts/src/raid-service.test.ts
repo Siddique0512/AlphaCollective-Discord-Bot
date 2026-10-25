@@ -14,7 +14,12 @@ import {
 } from "@workspace/db";
 import { raidCommand } from "./raid-command";
 import { PermissionFlagsBits, PermissionsBitField } from "discord.js";
-import { hasRaidModerationPermissions } from "./raid-discord";
+import type { Guild } from "discord.js";
+import {
+  assignApprovedRaidRole,
+  hasRaidModerationPermissions,
+  validateAssignableRaidRole,
+} from "./raid-discord";
 import {
   approveRaidSubmission,
   createRaid,
@@ -59,6 +64,88 @@ test("raid slash command keeps creation and management, removing the retired rev
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
   assert.deepEqual(subcommands, ["create", "edit", "end"]);
+  const subcommandsWithOptions = command.options as unknown as Array<{
+    name: string;
+    options?: Array<{ name: string }>;
+  }>;
+  const optionNames = (name: string) =>
+    subcommandsWithOptions.find(option => option.name === name)?.options?.map(option => option.name) ?? [];
+  assert.ok(optionNames("create").includes("assign_role"));
+  assert.ok(optionNames("edit").includes("assign_role"));
+  assert.ok(optionNames("edit").includes("clear_assign_role"));
+});
+
+test("approved raid role assignment targets only the selected member and role", async () => {
+  const calls: unknown[][] = [];
+  const role = { id: "raid-role" };
+  const member = { roles: { async add(roleToAdd: unknown, reason: string) {
+    calls.push([roleToAdd, reason]);
+  } } };
+  const guild = {
+    roles: { async fetch(id: string) { assert.equal(id, "raid-role"); return role; } },
+    members: { async fetch(id: string) { assert.equal(id, "approved-member"); return member; } },
+  };
+  await assignApprovedRaidRole(guild as never, "approved-member", "raid-role", "approved");
+  assert.deepEqual(calls, [[role, "approved"]]);
+});
+
+test("missing raid role or role assignment permission failures are surfaced to caller", async () => {
+  const missingRoleGuild = {
+    roles: { async fetch() { return null; } },
+    members: { async fetch() { throw new Error("must not fetch a member"); } },
+  };
+  await assert.rejects(
+    assignApprovedRaidRole(missingRoleGuild as never, "member", "removed-role", "approved"),
+    /no longer exists/,
+  );
+  const deniedGuild = {
+    roles: { async fetch() { return { id: "role" }; } },
+    members: { async fetch() {
+      return { roles: { async add() { throw new Error("Missing Manage Roles"); } } };
+    } },
+  };
+  await assert.rejects(
+    assignApprovedRaidRole(deniedGuild as never, "member", "role", "approved"),
+    /Missing Manage Roles/,
+  );
+});
+
+test("raid role selection checks bot permissions and role hierarchy", async () => {
+  const role = { id: "role", managed: false };
+  const guild = {
+    id: "guild",
+    roles: { async fetch(id: string) { assert.equal(id, "role"); return role; } },
+    members: { async fetchMe() {
+      return {
+        permissions: { has: (permission: bigint) => permission === PermissionFlagsBits.ManageRoles },
+        roles: { highest: { comparePositionTo: () => 1 } },
+      };
+    } },
+  } as unknown as Guild;
+  assert.equal(await validateAssignableRaidRole(guild, "role"), "role");
+  assert.equal(await validateAssignableRaidRole(guild, null), null);
+  await assert.rejects(validateAssignableRaidRole(guild, "guild"), /standard role/);
+
+  const noPermission = {
+    ...guild,
+    members: { async fetchMe() {
+      return {
+        permissions: { has: () => false },
+        roles: { highest: { comparePositionTo: () => 1 } },
+      };
+    } },
+  } as unknown as Guild;
+  await assert.rejects(validateAssignableRaidRole(noPermission, "role"), /Manage Roles/);
+  const roleTooHigh = {
+    ...guild,
+    members: { async fetchMe() {
+      return {
+        permissions: { has: () => true },
+        roles: { highest: { comparePositionTo: () => 0 } },
+      };
+    } },
+  } as unknown as Guild;
+  await assert.rejects(validateAssignableRaidRole(roleTooHigh, "role"), /highest role above/);
 });
 
 test("raid moderation controls require a moderation permission", () => {
@@ -124,17 +211,24 @@ test("raid proof remains pending until staff approval; rewards are minted once w
       creatorId: "raid-test-staff",
       postUrl: "https://x.com/brand/status/123456789",
       task: "LIKE+COMMENT",
+      assignRoleId: "123456789012345678",
       reward: 60,
       totalPool: 100,
       endsAt: new Date(Date.now() + 60 * 60 * 1000),
     });
     raidId = raid.id;
     assert.equal(raid.remainingPool, 100);
+    assert.equal(raid.assignRoleId, "123456789012345678");
 
-    const edited = await editRaid(guildId, raid.id, { totalPool: 120 });
+    const edited = await editRaid(guildId, raid.id, {
+      totalPool: 120,
+      assignRoleId: "223456789012345678",
+    });
     assert.equal(edited.totalPool, 120);
     assert.equal(edited.remainingPool, 120);
-    await editRaid(guildId, raid.id, { totalPool: 100 });
+    assert.equal(edited.assignRoleId, "223456789012345678");
+    const resetPool = await editRaid(guildId, raid.id, { totalPool: 100 });
+    assert.equal(resetPool.assignRoleId, "223456789012345678");
 
     const proofA = await submitRaidProof({
       guildId,
@@ -166,7 +260,10 @@ test("raid proof remains pending until staff approval; rewards are minted once w
     const payment = await approveRaidSubmission(guildId, proofA.id, "staff-a");
     assert.equal(payment.amount, 60);
     assert.equal(payment.balanceAfter, 60);
+    assert.equal(payment.assignRoleId, "223456789012345678");
     assert.equal(payment.submission.status, "reward_paid");
+    const clearedRole = await editRaid(guildId, raid.id, { assignRoleId: null });
+    assert.equal(clearedRole.assignRoleId, null);
     await assert.rejects(
       approveRaidSubmission(guildId, proofA.id, "staff-a"),
       /already been reviewed/,
