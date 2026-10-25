@@ -66,9 +66,9 @@ export function buildAuctionMessage(
           .map((bid, index) => {
             if (auction.status !== "active") {
               const split = splitWinningBid(bid.amount, auction.burnPercentage);
-              return `${index + 1}. **${escapeMarkdown(bid.username ?? "Member")}** — 🪙 **${bid.amount.toLocaleString()} Alpha$** · 🔥 ${split.burned.toLocaleString()} burned · 🏦 ${split.treasury.toLocaleString()} Treasury · ✅ **${escapeMarkdown(auction.spotType)} awarded**`;
+              return `${index + 1}. <@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$** · 🔥 ${split.burned.toLocaleString()} · 🏦 ${split.treasury.toLocaleString()}`;
             }
-            return `${index + 1}. **${escapeMarkdown(bid.username ?? "Member")}** — 🪙 **${bid.amount.toLocaleString()} Alpha$**`;
+            return `${index + 1}. <@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$**`;
           })
           .join("\n")
       : "No bids yet.";
@@ -79,9 +79,6 @@ export function buildAuctionMessage(
       : auction.status === "completed"
         ? bids.filter((bid) => bid.status === "won" || bid.status === "lost").length
         : bids.filter((bid) => bid.status === "cancelled").length);
-  const filled = Math.min(10, Math.floor((entryCount / auction.spots) * 10));
-  const participation =
-    "🟨".repeat(filled) + "⬛".repeat(Math.max(0, 10 - filled));
   const statusLabel =
     auction.status === "active"
       ? "Active"
@@ -110,7 +107,7 @@ export function buildAuctionMessage(
       },
       {
         name: "Entries",
-        value: `${entryCount} · ${participation}`,
+        value: `${entryCount}`,
         inline: true,
       },
       {
@@ -119,7 +116,7 @@ export function buildAuctionMessage(
         inline: true,
       },
       {
-        name: auction.status === "active" ? "Current Highest Bidders" : "Final Winners",
+        name: auction.status === "active" ? `Top ${topBids.length} of ${entryCount} Entries` : "Final Winners",
         value: bidLines,
       },
       {
@@ -173,7 +170,7 @@ export function buildEntriesMessage(
     .slice(start, start + pageSize)
     .map(
       (bid, index) =>
-        `\`${start + index + 1}.\` **${escapeMarkdown(bid.username ?? "Member")}** — 🪙 ${bid.amount.toLocaleString()} Alpha$${bid.status === "won" ? ` · ✅ ${escapeMarkdown(auction.spotType)} awarded` : bid.status === "lost" ? " · refunded" : bid.status === "cancelled" ? " · refunded/cancelled" : ""}`,
+        `\`${start + index + 1}.\` <@${bid.userId}> — ${bid.amount.toLocaleString()} Alpha$${bid.status === "won" ? ` · ✅ ${escapeMarkdown(auction.spotType)} awarded` : bid.status === "lost" ? " · refunded" : bid.status === "cancelled" ? " · refunded/cancelled" : ""}`,
     );
   const embed = new EmbedBuilder()
     .setTitle(`Entries · Auction #${auction.id}`)
@@ -209,7 +206,30 @@ export function buildEntriesMessage(
           ),
         ]
       : [];
-  return { embeds: [embed], components };
+  return { embeds: [embed], components, allowedMentions: { parse: [] as const } };
+}
+
+export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidDisplay[]) {
+  const winners = [...bids].filter(bid => bid.status === "won")
+    .sort((a, b) => b.amount - a.amount || a.userId.localeCompare(b.userId));
+  const count = Math.max(1, Math.ceil(winners.length / 25));
+  return Array.from({ length: count }, (_, page) => {
+    const slice = winners.slice(page * 25, (page + 1) * 25);
+    const embed = new EmbedBuilder().setColor(embedBorderColor)
+      .setTitle("🏆 Auction Winners Announced!")
+      .setDescription(`**${escapeMarkdown(auction.title)}**\n\n${slice.length
+        ? slice.map((bid, index) => `${page * 25 + index + 1}. <@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$**`).join("\n")
+        : "This auction ended with no winning bids."}`)
+      .addFields(
+        { name: "Spot Type", value: auction.spotType, inline: true },
+        { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
+      )
+      .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
+    if (auction.imageUrl) embed.setImage(auction.imageUrl);
+    // Mention entities render in the embed; only these winners may be pinged in content.
+    const content = slice.length ? `Congratulations ${slice.map(bid => `<@${bid.userId}>`).join(" ")}!` : undefined;
+    return { content, embeds: [embed], allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };
+  });
 }
 
 export function buildAuctionListMessage(auctions: AlphaAuction[]) {

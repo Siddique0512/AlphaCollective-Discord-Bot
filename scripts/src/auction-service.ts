@@ -9,6 +9,7 @@ import {
 } from "drizzle-orm";
 import {
   alphaAuctionBidEventsTable,
+  alphaAuctionAnnouncementsTable,
   alphaAuctionBidsTable,
   alphaAuctionsTable,
   alphaBalancesTable,
@@ -19,6 +20,10 @@ import {
   type AlphaAuctionBid,
 } from "@workspace/db";
 import { splitWinningBid } from "./auction-domain";
+import { encryptAuctionWallet, validateAuctionWallet, walletContext, WalletError,
+  type AuctionWallet } from "./auction-wallet";
+
+export const auctionWinnersChannelId = "1563771405957337198";
 
 export class AuctionError extends Error {
   constructor(message: string) {
@@ -234,10 +239,23 @@ export async function placeAuctionBid(
   auctionId: number,
   userId: string,
   amount: number,
+  wallet?: AuctionWallet,
+  database: Pick<typeof db, "transaction"> = db,
 ) {
   assertWholePositive(amount, "Bid");
+  let walletCiphertext: string;
+  let walletNetwork: AuctionWallet["network"];
+  try {
+    if (!wallet) throw new WalletError("A wallet is required. Click Bid again and choose your wallet network.");
+    const valid = validateAuctionWallet(wallet.network, wallet.address);
+    walletNetwork = valid.network;
+    walletCiphertext = encryptAuctionWallet(valid, walletContext(guildId, auctionId, userId));
+  } catch (error) {
+    if (error instanceof WalletError) throw new AuctionError(error.message);
+    throw error;
+  }
 
-  return db.transaction(async (tx) => {
+  return database.transaction(async (tx) => {
     const [auction] = await tx
       .select()
       .from(alphaAuctionsTable)
@@ -331,11 +349,14 @@ export async function placeAuctionBid(
         auctionId,
         userId,
         amount,
+        walletNetwork,
+        walletCiphertext,
         status: "active",
       })
       .onConflictDoUpdate({
         target: [alphaAuctionBidsTable.auctionId, alphaAuctionBidsTable.userId],
-        set: { amount, status: "active", settledAt: null, updatedAt: new Date() },
+        set: { amount, walletNetwork, walletCiphertext,
+          status: "active", settledAt: null, updatedAt: new Date() },
       })
       .returning();
 
@@ -492,8 +513,9 @@ export async function settleAuction(
   guildId: string,
   auctionId: number,
   force = false,
+  database: Pick<typeof db, "transaction"> = db,
 ): Promise<AuctionSettlement> {
-  return db.transaction(async (tx) => {
+  return database.transaction(async (tx) => {
     const [auction] = await tx
       .select()
       .from(alphaAuctionsTable)
@@ -601,6 +623,9 @@ export async function settleAuction(
     if (!completedAuction) {
       throw new AuctionError("Auction settlement could not be completed.");
     }
+    await tx.insert(alphaAuctionAnnouncementsTable).values({
+      auctionId, guildId, channelId: auctionWinnersChannelId,
+    }).onConflictDoNothing();
 
     return {
       auction: completedAuction,

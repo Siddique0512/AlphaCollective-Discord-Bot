@@ -17,6 +17,8 @@
     "tsx": "catalog:"
   },
   "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@scure/base": "^2.4.0",
     "@workspace/db": "workspace:*",
     "discord.js": "^14.27.0",
     "drizzle-orm": "catalog:",

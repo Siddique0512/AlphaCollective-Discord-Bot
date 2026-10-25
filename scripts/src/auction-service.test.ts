@@ -19,10 +19,16 @@ import {
   getOpenAuctionsDue,
   getTreasuryBalance,
   getTreasuryHistory,
-  placeAuctionBid,
+  placeAuctionBid as placeBidWithWallet,
   settleAuction,
 } from "./auction-service";
 import { buildAuctionResultsMessage } from "./auction-view";
+
+function placeAuctionBid(guildId: string, auctionId: number, userId: string, amount: number) {
+  return placeBidWithWallet(guildId, auctionId, userId, amount, {
+    network: "evm", address: "0x52908400098527886E0F7030069857D2E4169EE7",
+  });
+}
 
 test("auction workflow reserves bids, refunds losers, and settles winners once", async () => {
   const guildId = `auction-test-${randomUUID()}`;
@@ -121,9 +127,9 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     const winnersField = resultsEmbed.data.fields?.find(
       (field) => field.name === "Final Winners",
     );
-    assert.match(winnersField?.value ?? "", /64 burned/);
-    assert.match(winnersField?.value ?? "", /96 Treasury/);
-    assert.match(winnersField?.value ?? "", /WL awarded/);
+    assert.match(winnersField?.value ?? "", /🔥 64/);
+    assert.match(winnersField?.value ?? "", /🏦 96/);
+    assert.match(winnersField?.value ?? "", /<@winner-test-user>/);
 
     const afterSettlement = await db
       .select({ userId: alphaBalancesTable.userId, balance: alphaBalancesTable.balance })

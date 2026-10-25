@@ -44,9 +44,9 @@ test("Entries paginates all bidders and restricts page controls to the opener", 
   const buttons = firstPage.components[0]?.components ?? [];
 
   assert.equal(firstDescription.split("\n").length, 25);
-  assert.match(firstDescription, /^`1\.` \*\*member1\*\*/);
-  assert.match(secondDescription, /^`26\.` \*\*member26\*\*/);
-  assert.match(secondDescription, /`27\.` \*\*member27\*\*/);
+  assert.match(firstDescription, /^`1\.` <@member-1>/);
+  assert.match(secondDescription, /^`26\.` <@member-26>/);
+  assert.match(secondDescription, /`27\.` <@member-27>/);
   assert.equal(firstPage.embeds[0]?.data.footer?.text, "Page 1/2 · 27 total entries");
   assert.equal(buttons[0]?.data.disabled, true);
   assert.equal(buttons[1]?.data.disabled, false);

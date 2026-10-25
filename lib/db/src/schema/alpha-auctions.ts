@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   serial,
@@ -57,6 +58,8 @@ export const alphaAuctionBidsTable = pgTable(
       .references(() => alphaAuctionsTable.id, { onDelete: "cascade" }),
     userId: text("user_id").notNull(),
     amount: integer("amount").notNull(),
+    walletNetwork: text("wallet_network"),
+    walletCiphertext: text("wallet_ciphertext"),
     status: text("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -147,3 +150,16 @@ export type AlphaAuction = typeof alphaAuctionsTable.$inferSelect;
 export type AlphaAuctionBid = typeof alphaAuctionBidsTable.$inferSelect;
 export type AlphaTreasuryTransaction =
   typeof alphaTreasuryTransactionsTable.$inferSelect;
+
+/** Settlement outbox: created atomically, never backfilled for historical auctions. */
+export const alphaAuctionAnnouncementsTable = pgTable("alpha_auction_announcements", {
+  auctionId: integer("auction_id").primaryKey()
+    .references(() => alphaAuctionsTable.id, { onDelete: "cascade" }),
+  guildId: text("guild_id").notNull(),
+  channelId: text("channel_id").notNull(),
+  status: text("status").notNull().default("pending"),
+  nextPage: integer("next_page").notNull().default(0),
+  messageIds: jsonb("message_ids").$type<string[]>().notNull().default([]),
+  attemptedAt: timestamp("attempted_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => [index("alpha_auction_announcements_status_idx").on(table.guildId, table.status)]);

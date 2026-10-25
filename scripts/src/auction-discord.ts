@@ -1,12 +1,9 @@
 import {
-  ActionRowBuilder,
+  AttachmentBuilder,
   MessageFlags,
-  ModalBuilder,
   PermissionFlagsBits,
   REST,
   Routes,
-  TextInputBuilder,
-  TextInputStyle,
   type APIApplicationCommand,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
@@ -32,6 +29,9 @@ import {
   settleAuction,
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
+import { buildBidModal, buildWalletNetworkMessage } from "./auction-bid-form";
+import { decryptAuctionWallet, validateAuctionWallet, walletContext, WalletError } from "./auction-wallet";
+import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
 import {
   auctionButtonPrefix,
   buildAuctionListMessage,
@@ -356,6 +356,19 @@ async function handleAuctionSubcommand(
           totalEntries,
         ),
       ],
+      files: auction.status === "completed" ? [new AttachmentBuilder(Buffer.from(
+        ["Wallets are private: share only with authorized prize fulfillment staff.",
+          ...allBids.filter(bid => bid.status === "won").map(bid => {
+            if (!bid.walletCiphertext) return `${bid.userId}: No wallet recorded (legacy bid).`;
+            try {
+              const wallet = decryptAuctionWallet(bid.walletCiphertext,
+                walletContext(guildId, auctionId, bid.userId));
+              return `${bid.userId}: ${wallet.network.toUpperCase()} ${wallet.address}`;
+            } catch {
+              return `${bid.userId}: Wallet unavailable; owner must verify the original encryption key.`;
+            }
+          })].join("\n")), { name: `auction-${auctionId}-winner-wallets.txt` })] : [],
+      allowedMentions: { parse: [] },
     });
   }
 }
@@ -371,21 +384,6 @@ export async function handleAuctionCommand(
   } catch (error) {
     await sendError(interaction, error, logger);
   }
-}
-
-function buildBidModal(auctionId: number) {
-  const amount = new TextInputBuilder()
-    .setCustomId("amount")
-    .setLabel("Your bid in whole Alpha$")
-    .setPlaceholder("Enter a whole number, for example 200")
-    .setStyle(TextInputStyle.Short)
-    .setMinLength(1)
-    .setMaxLength(10)
-    .setRequired(true);
-  return new ModalBuilder()
-    .setCustomId(`${auctionButtonPrefix}:submit:${auctionId}`)
-    .setTitle("Place an Alpha$ bid")
-    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(amount));
 }
 
 async function updateIfExpired(
@@ -411,6 +409,19 @@ export async function handleAuctionButton(
   guildId: string,
   logger: Logger,
 ) {
+  const walletMatch = new RegExp(`^${auctionButtonPrefix}:bid-wallet:(evm|solana|btc):(\\d+)$`)
+    .exec(interaction.customId);
+  if (walletMatch) {
+    try {
+      if (interaction.guildId !== guildId) throw new AuctionError("Auctions are only available in the configured server.");
+      const network = walletMatch[1] as "evm" | "solana" | "btc";
+      const auctionId = auctionIdFromInteraction(interaction);
+      await interaction.showModal(buildBidModal(auctionId, network));
+    } catch (error) {
+      await sendError(interaction, error, logger);
+    }
+    return;
+  }
   const pageMatch = new RegExp(
     `^${auctionButtonPrefix}:entries-page:(\\d+):(\\d+):(\\d+)$`,
   ).exec(interaction.customId);
@@ -467,7 +478,7 @@ export async function handleAuctionButton(
   const auctionId = Number(match[2]);
   try {
     if (action === "bid") {
-      await interaction.showModal(buildBidModal(auctionId));
+      await interaction.reply({ ...buildWalletNetworkMessage(auctionId), flags: MessageFlags.Ephemeral });
       return;
     }
 
@@ -529,7 +540,7 @@ export async function handleAuctionModal(
   logger: Logger,
 ) {
   const match = new RegExp(
-    `^${auctionButtonPrefix}:submit:(\\d+)$`,
+    `^${auctionButtonPrefix}:submit:(?:(evm|solana|btc):)?(\\d+)$`,
   ).exec(interaction.customId);
   if (!match) return;
   if (interaction.guildId !== guildId) {
@@ -540,15 +551,17 @@ export async function handleAuctionModal(
     return;
   }
 
-  const auctionId = Number(match[1]);
-  const amountText = interaction.fields.getTextInputValue("amount").trim();
-  const amount = Number(amountText);
+  const auctionId = Number(match[2]);
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (!match[1]) throw new AuctionError("This bid form is outdated. Click Bid again to provide your required wallet.");
+    const wallet = validateAuctionWallet(match[1], interaction.fields.getTextInputValue("wallet"));
+    const amountText = interaction.fields.getTextInputValue("amount").trim();
+    const amount = Number(amountText);
     if (
       !/^\d+$/.test(amountText) ||
       !Number.isSafeInteger(amount) ||
-      amount > 2_147_483_647
+      amount < 1 || amount > 2_147_483_647
     ) {
       throw new AuctionError("Enter a positive whole-number Alpha$ bid.");
     }
@@ -564,13 +577,14 @@ export async function handleAuctionModal(
       auctionId,
       interaction.user.id,
       amount,
+      wallet,
     );
     await updateAuctionMessage(client, guildId, auctionId);
     await interaction.editReply({
       content: `Your **${bid.amount.toLocaleString()} Alpha$** bid is reserved for auction #${auctionId}. Use **Cancel Bid** to withdraw it before the auction ends.`,
     });
   } catch (error) {
-    await sendError(interaction, error, logger);
+    await sendError(interaction, error instanceof WalletError ? new AuctionError(error.message) : error, logger);
   }
 }
 
@@ -606,6 +620,27 @@ export function startAuctionMaintenance(
           );
         }
       }
+      await dispatchAuctionAnnouncements(guildId, {
+        outbox: new PostgresAuctionOutbox(),
+        auction: id => getAuction(guildId, id),
+        bids: getAuctionBids,
+        async destination(row) {
+          const channel = await client.channels.fetch(row.channelId);
+          if (!channel?.isSendable() || !("guildId" in channel) || channel.guildId !== guildId) {
+            throw new AuctionError("Winner channel is unavailable.");
+          }
+          const me = channel.guild.members.me ?? await channel.guild.members.fetchMe();
+          if (!channel.permissionsFor(me)?.has([
+            PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
+          ])) throw new AuctionError("Missing winner channel permissions.");
+          return channel;
+        },
+        report(auctionId, uncertain) {
+          logger.warn({ auctionId, uncertain },
+            uncertain ? "Winner announcement needs manual delivery review; automatic retry blocked."
+              : "Winner announcement pending: check channel access and configuration.");
+        },
+      });
     } catch (error) {
       logger.error({ err: error, guildId }, "Auction expiry check failed.");
     } finally {
