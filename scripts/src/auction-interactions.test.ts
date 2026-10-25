@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { MessageFlags, PermissionsBitField, type ButtonInteraction, type ModalSubmitInteraction,
-  type ChatInputCommandInteraction, type Client } from "discord.js";
+import { MessageFlags, PermissionsBitField, ButtonInteraction, type ModalSubmitInteraction,
+  type ChatInputCommandInteraction, type Client, type ModalBuilder } from "discord.js";
 import pino from "pino";
 import { pool } from "@workspace/db";
 import { handleAuctionButton, handleAuctionCommand, handleAuctionModal } from "./auction-discord";
@@ -32,6 +32,48 @@ test("Bid asks privately for a network; each network button opens its required w
     const f = interaction(`alpha-auction:bid-wallet:${network}:12`);
     await handleAuctionButton(f.mock as unknown as ButtonInteraction, client, "guild", logger);
     assert.match(JSON.stringify(f.modal()), new RegExp(`submit:${network}:12`));
+  }
+});
+
+test("all network buttons use the real Discord.js modal callback serializer before any database work", async () => {
+  for (const network of ["evm", "solana", "btc"]) {
+    const f = interaction(`alpha-auction:bid-wallet:${network}:12`);
+    const requests: unknown[] = [];
+    f.mock.showModal = async (modal: unknown) => {
+      const callback = { ...f.mock, id: "unit-interaction", token: "unit-placeholder",
+        client: { rest: { async post(_route: string, options: { body: unknown; auth: boolean }) {
+          assert.equal(options.auth, false); requests.push(options.body);
+        } } } };
+      await ButtonInteraction.prototype.showModal.call(callback as unknown as ButtonInteraction, modal as ModalBuilder);
+    };
+    await handleAuctionButton(f.mock as unknown as ButtonInteraction, client, "guild", logger);
+    assert.equal(f.replies.length, 0);
+    assert.equal(requests.length, 1);
+    const payload = JSON.stringify(requests[0]);
+    assert.ok(payload.includes('"type":9'));
+    assert.ok(payload.includes(`alpha-auction:submit:${network}:12`));
+    assert.ok(payload.includes('"custom_id":"amount"') && payload.includes('"custom_id":"wallet"'));
+    assert.equal((payload.match(/"required":true/g) ?? []).length, 2);
+  }
+});
+
+test("bad auction IDs and invalid amounts never reach expiry checks or database writes", async () => {
+  for (const [id, amount] of [
+    ["0", "200"], ["2147483648", "200"], ["12", ""], ["12", "-1"],
+    ["12", "1.5"], ["12", "2147483648"], ["12", "abc"],
+  ]) {
+    const f = interaction(`alpha-auction:submit:evm:${id}`, "guild",
+      "0x52908400098527886E0F7030069857D2E4169EE7");
+    f.mock.fields.getTextInputValue = name => name === "amount" ? amount! :
+      "0x52908400098527886E0F7030069857D2E4169EE7";
+    let touchedStorage = false;
+    await handleAuctionModal(f.mock as unknown as ModalSubmitInteraction, client, "guild", logger, {
+      async expired() { touchedStorage = true; return false; },
+      async place() { touchedStorage = true; throw new Error("Unexpected write"); },
+      async refresh() { touchedStorage = true; },
+    });
+    assert.equal(touchedStorage, false);
+    assert.match(f.replies[0]?.content ?? "", /invalid|positive whole-number/i);
   }
 });
 

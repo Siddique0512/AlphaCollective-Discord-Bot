@@ -29,6 +29,25 @@ two nullable bid columns and one new announcement-outbox table/index. There are
 no balance updates, data resets, dropped columns, sequence replacements, or
 historical announcement backfills. Application startup does not execute DDL.
 
+### Missing-schema bidding failures
+
+The wallet-enabled application requires both bid wallet columns and the outbox
+table from this migration. Publishing the source alone does not install them.
+A read-only production inspection on 2026-10-25 found both wallet columns and
+the outbox absent. Do not treat passing tests with prepared temporary tables as
+evidence that production has been migrated.
+
+The network button opens a modal without reading or changing balances. The
+submitted amount and wallet are then validated before a transaction locks the
+auction, reserves funds, saves the encrypted wallet/bid, and records the bid
+event. Missing wallet columns now produce a specific setup-required error after
+rollback; the application must never bypass encryption or accept walletless bids.
+
+All financial database operations succeed or roll back together. Public message
+refresh and private confirmation happen after commit and are separate Discord
+operations: their failure must not be reported as "no balance changes." Check
+**Show My Bid** rather than blindly retrying when delivery is uncertain.
+
 The migration has **not been run on development or production**. Apply it only
 to the approved target after backup/schema review, before publishing this code.
 Do not run a broad Drizzle push: this project's schema-diff safety guidance

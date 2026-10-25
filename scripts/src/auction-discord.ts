@@ -14,6 +14,7 @@ import type { Logger } from "pino";
 import { auctionCommand } from "./auction-command";
 import {
   AuctionError,
+  AuctionWalletStorageError,
   cancelAuction,
   cancelAuctionBid,
   createAuction,
@@ -148,17 +149,20 @@ async function sendError(
     | ModalSubmitInteraction,
   error: unknown,
   logger: Logger,
+  diagnostic: { stage?: string; network?: string } = {},
 ) {
-  if (!(error instanceof AuctionError)) {
+  if (!(error instanceof AuctionError) || error instanceof AuctionWalletStorageError) {
     logger.error(
-      { err: error, userId: interaction.user.id },
+      { err: error, userId: interaction.user.id, ...diagnostic },
       "Could not process an auction interaction.",
     );
   }
   const content =
     error instanceof AuctionError
       ? error.message
-      : "The auction action failed. No partial balance changes were applied.";
+      : diagnostic.stage === "bid-network-modal"
+        ? "The bidding form could not be opened. No bid was placed. Please try opening Bid again."
+        : "The auction action could not be confirmed. Check Show My Bid and your balance before retrying.";
   const reply = { content, flags: MessageFlags.Ephemeral as const };
   if (interaction.deferred) {
     await interaction.editReply({ content }).catch(() => undefined);
@@ -423,7 +427,7 @@ export async function handleAuctionButton(
       const auctionId = auctionIdFromInteraction(interaction);
       await interaction.showModal(buildBidModal(auctionId, network));
     } catch (error) {
-      await sendError(interaction, error, logger);
+      await sendError(interaction, error, logger, { stage: "bid-network-modal", network: walletMatch[1] });
     }
     return;
   }
@@ -553,6 +557,15 @@ export async function handleAuctionModal(
   client: Client,
   guildId: string,
   logger: Logger,
+  dependencies: {
+    expired(auctionId: number): Promise<boolean>;
+    place: typeof placeAuctionBid;
+    refresh(auctionId: number): Promise<void>;
+  } = {
+    expired: auctionId => updateIfExpired(client, guildId, auctionId),
+    place: placeAuctionBid,
+    refresh: auctionId => updateAuctionMessage(client, guildId, auctionId),
+  },
 ) {
   if (await rejectRetiredWinnerWallet(interaction)) return;
   const match = new RegExp(
@@ -567,9 +580,10 @@ export async function handleAuctionModal(
     return;
   }
 
-  const auctionId = Number(match[2]);
+  let committedBid: { amount: number; auctionId: number } | undefined;
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const auctionId = auctionIdFromInteraction(interaction);
     if (!match[1]) throw new AuctionError("This bid form is outdated. Click Bid again to provide your required wallet.");
     const wallet = validateAuctionWallet(match[1], interaction.fields.getTextInputValue("wallet"));
     const amountText = interaction.fields.getTextInputValue("amount").trim();
@@ -581,26 +595,44 @@ export async function handleAuctionModal(
     ) {
       throw new AuctionError("Enter a positive whole-number Alpha$ bid.");
     }
-    if (await updateIfExpired(client, guildId, auctionId)) {
+    if (await dependencies.expired(auctionId)) {
       await interaction.editReply("This auction has ended and has been settled.");
       return;
     }
     if (interaction.user.bot) {
       throw new AuctionError("Bot accounts cannot bid in Alpha$ auctions.");
     }
-    const bid = await placeAuctionBid(
+    const bid = await dependencies.place(
       guildId,
       auctionId,
       interaction.user.id,
       amount,
       wallet,
     );
-    await updateAuctionMessage(client, guildId, auctionId);
+    committedBid = { amount: bid.amount, auctionId };
+    let refreshFailed = false;
+    try {
+      await dependencies.refresh(auctionId);
+    } catch (error) {
+      refreshFailed = true;
+      logger.warn({ err: error, auctionId }, "Bid committed; public auction message refresh failed.");
+    }
     await interaction.editReply({
-      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid is reserved for auction #${auctionId}. Use **Cancel Bid** to withdraw it before the auction ends.`,
+      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid and wallet were saved for auction #${auctionId}; your bid is reserved. Use **Cancel Bid** to withdraw it before the auction ends.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
     });
   } catch (error) {
-    await sendError(interaction, error instanceof WalletError ? new AuctionError(error.message) : error, logger);
+    if (committedBid) {
+      // A failed Discord response cannot undo a committed database transaction.
+      // Never tell the bidder "no balance changes" after successfully reserving.
+      logger.warn({ err: error, auctionId: committedBid.auctionId },
+        "Bid committed; private confirmation could not be delivered.");
+      await interaction.editReply({
+        content: `Your **${committedBid.amount.toLocaleString()} Alpha$** bid and wallet were saved for auction #${committedBid.auctionId}. Check **Show My Bid** before retrying.`,
+      }).catch(() => undefined);
+      return;
+    }
+    await sendError(interaction, error instanceof WalletError ? new AuctionError(error.message) : error,
+      logger, { stage: "bid-submit", network: match[1] });
   }
 }
 

@@ -20,3 +20,13 @@ SQL and preserve existing keys, sequence values, relationships and records.
 Resolve schema representation drift separately with explicit, non-destructive
 scope. Production schema changes must go through the reviewed Publish flow,
 never application startup DDL or copying development data over live records.
+
+Verify a feature's storage prerequisites against the actual target schema even
+when the published build and unit tests pass.
+
+**Why:** Prepared temporary test schemas can hide an unapplied production
+migration; a wallet-enabled bid can fail although form serialization succeeds.
+
+**How to apply:** Include missing-schema regressions and a read-only target
+readiness check. Never auto-migrate or accept incomplete financial records to
+make an unprepared deployment appear functional.

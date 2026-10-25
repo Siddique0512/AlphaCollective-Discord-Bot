@@ -8,6 +8,9 @@ import { decryptAuctionWallet, walletContext } from "./auction-wallet";
 import { PostgresAuctionOutbox, dispatchAuctionAnnouncements } from "./auction-announcements";
 import { resolveSavedAuctionImage } from "./auction-image";
 import { buildAuctionWinnerPages } from "./auction-view";
+import { handleAuctionModal } from "./auction-discord";
+import { MessageFlags, type Client, type ModalSubmitInteraction } from "discord.js";
+import pino from "pino";
 
 after(() => pool.end());
 const wallet = { network: "evm" as const, address: "0x52908400098527886E0F7030069857D2E4169EE7" };
@@ -48,6 +51,83 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
         { guildId: "isolated", userId: "loser", balance: 500 },
       ]);
       const balancesBeforeInvalid = await tx.select().from(alphaBalancesTable);
+      const validWallets = [
+        wallet, { network: "solana" as const, address: "So11111111111111111111111111111111111111112" },
+        { network: "btc" as const, address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa" },
+      ];
+      // Reproduce the read-only-confirmed production mismatch, only in TEMP tables.
+      await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bids
+        DROP COLUMN wallet_network, DROP COLUMN wallet_ciphertext`));
+      for (const valid of validWallets) {
+        await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, valid, tx),
+          /wallet storage is not ready/i);
+      }
+      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeInvalid);
+      await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bids
+        ADD COLUMN wallet_network text, ADD COLUMN wallet_ciphertext text`));
+
+      // Fail the journal insert AFTER the balance debit and encrypted bid insert.
+      await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bid_events
+        ADD CONSTRAINT test_reject_event CHECK (action <> 'placed')`));
+      await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, wallet, tx),
+        error => (error as { cause?: { code?: string } }).cause?.code === "23514");
+      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeInvalid);
+      assert.deepEqual(await tx.select().from(alphaAuctionBidsTable), []);
+      assert.equal((await tx.execute(sql.raw(`SELECT * FROM pg_temp.alpha_auction_bid_events`))).rows.length, 0);
+      await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bid_events DROP CONSTRAINT test_reject_event`));
+
+      // Exercise the real amount+wallet modal handler through the real SQL
+      // transaction, for all three networks. Only Discord transport is mocked.
+      for (const [index, valid] of validWallets.entries()) {
+        const member = `form-member-${index}`;
+        await tx.insert(alphaBalancesTable).values({ guildId: "isolated", userId: member, balance: 500 });
+        const [formAuction] = await tx.insert(alphaAuctionsTable).values({
+          guildId: "isolated", creatorId: "staff", title: `Form ${valid.network}`,
+          projectX: "No X", description: "Isolated form", spots: 1, spotType: "WL",
+          endsAt: new Date(Date.now() + 60000), minBid: 100, minIncrement: 5, channelId: "origin",
+        }).returning();
+        assert.ok(formAuction);
+        const replies: Array<{ content?: string }> = [];
+        let confirmations = 0;
+        const form = {
+          customId: `alpha-auction:submit:${valid.network}:${formAuction.id}`, guildId: "isolated",
+          user: { id: member, bot: false }, deferred: false, replied: false,
+          isChatInputCommand: () => false,
+          fields: { getTextInputValue: (name: string) => name === "amount" ? "100" : valid.address },
+          async deferReply(options: { flags: number }) {
+            assert.equal(options.flags, MessageFlags.Ephemeral); form.deferred = true;
+          },
+          async editReply(value: { content?: string }) {
+            confirmations++;
+            if (index === 2 && confirmations === 1) throw new Error("Simulated confirmation transport failure");
+            replies.push(value);
+          },
+        };
+        await handleAuctionModal(form as unknown as ModalSubmitInteraction, {} as Client, "isolated",
+          pino({ level: "silent" }), {
+            expired: async () => false,
+            place: (g, a, u, amount, address) => placeAuctionBid(g, a, u, amount, address, tx),
+            refresh: async () => { if (index === 1) throw new Error("Simulated Discord refresh failure"); },
+          });
+        assert.match(replies.at(-1)?.content ?? "", /bid and wallet were saved/);
+        assert.ok(!JSON.stringify(replies).includes("No partial balance"));
+        if (index === 1) assert.match(replies.at(-1)?.content ?? "", /could not refresh/);
+        if (index === 2) assert.equal(confirmations, 2);
+        const [stored] = await tx.select().from(alphaAuctionBidsTable)
+          .where(eq(alphaAuctionBidsTable.auctionId, formAuction.id));
+        assert.ok(stored?.walletCiphertext);
+        assert.equal(stored.userId, member);
+        assert.equal(stored.walletNetwork, valid.network);
+        assert.deepEqual(decryptAuctionWallet(stored.walletCiphertext,
+          walletContext("isolated", formAuction.id, member)), valid);
+        assert.equal((await tx.select().from(alphaBalancesTable)
+          .where(eq(alphaBalancesTable.userId, member)))[0]?.balance, 400);
+        // Completed fixtures must not be selected by the later deadline scan.
+        await tx.update(alphaAuctionsTable).set({ status: "cancelled" })
+          .where(eq(alphaAuctionsTable.id, formAuction.id));
+      }
+      const balancesAfterForms = await tx.select().from(alphaBalancesTable);
+      const bidsAfterForms = await tx.select().from(alphaAuctionBidsTable);
       for (const invalid of [
         undefined, { network: "evm", address: "" }, { network: "solana", address: "" },
         { network: "btc", address: "" }, { network: "evm", address: "0x123" },
@@ -55,8 +135,8 @@ test("temporary PostgreSQL tables verify encrypted bidding, balances, settlement
       ] as const) {
         await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, invalid, tx), /wallet|address/i);
       }
-      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeInvalid);
-      assert.deepEqual(await tx.select().from(alphaAuctionBidsTable), []);
+      assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesAfterForms);
+      assert.deepEqual(await tx.select().from(alphaAuctionBidsTable), bidsAfterForms);
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100, undefined, tx), /wallet is required/);
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 100,
         { network: "solana", address: wallet.address }, tx));

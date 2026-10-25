@@ -32,6 +32,25 @@ export class AuctionError extends Error {
   }
 }
 
+export class AuctionWalletStorageError extends AuctionError {
+  readonly code = "AUCTION_WALLET_SCHEMA_REQUIRED";
+  constructor() {
+    super("Auction wallet storage is not ready. The bot owner must approve and apply the pending auction wallet migration before bidding can work. No bid was placed.");
+    this.name = "AuctionWalletStorageError";
+  }
+}
+
+function missingWalletColumns(error: unknown) {
+  let cause = error;
+  for (let depth = 0; depth < 5 && cause && typeof cause === "object"; depth++) {
+    const detail = cause as { code?: unknown; message?: unknown; cause?: unknown };
+    if (detail.code === "42703" && typeof detail.message === "string" &&
+      /\bwallet_(?:network|ciphertext)\b/.test(detail.message)) return true;
+    cause = detail.cause;
+  }
+  return false;
+}
+
 export type CreateAuctionInput = {
   guildId: string;
   creatorId: string;
@@ -368,6 +387,11 @@ export async function placeAuctionBid(
       amount,
     });
     return bid;
+  }).catch(error => {
+    // The transaction has already rolled back; never fall back to an
+    // unencrypted wallet or accept a bid without its required wallet.
+    if (missingWalletColumns(error)) throw new AuctionWalletStorageError();
+    throw error;
   });
 }
 
