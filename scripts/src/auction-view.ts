@@ -249,7 +249,7 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
         new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:winner-details:${auction.id}`)
           .setLabel("My Winning Bid").setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:winner-wallets:${auction.id}`)
-          .setLabel("Winner Wallet").setStyle(ButtonStyle.Secondary),
+          .setLabel("View Winner Wallet").setStyle(ButtonStyle.Secondary),
       ),
     ] : [],
       allowedMentions: { parse: [] as const, users: slice.map(bid => bid.userId) } };

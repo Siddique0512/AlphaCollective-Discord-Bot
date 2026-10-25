@@ -367,20 +367,30 @@ export async function placeAuctionBid(
       );
     }
 
-    const [bid] = await tx
-      .insert(alphaAuctionBidsTable)
-      .values({
-        auctionId,
-        userId,
-        amount,
-        status: "active",
-      })
-      .onConflictDoUpdate({
-        target: [alphaAuctionBidsTable.auctionId, alphaAuctionBidsTable.userId],
-        set: { amount,
-          status: "active", settledAt: null, updatedAt: new Date() },
-      })
-      .returning(auctionBidCoreColumns);
+    const [bid] = (await tx.execute(sql`
+      INSERT INTO ${alphaAuctionBidsTable} (
+        ${alphaAuctionBidsTable.auctionId},
+        ${alphaAuctionBidsTable.userId},
+        ${alphaAuctionBidsTable.amount},
+        ${alphaAuctionBidsTable.status}
+      )
+      VALUES (${auctionId}, ${userId}, ${amount}, 'active')
+      ON CONFLICT (${alphaAuctionBidsTable.auctionId}, ${alphaAuctionBidsTable.userId})
+      DO UPDATE SET
+        ${alphaAuctionBidsTable.amount} = EXCLUDED.amount,
+        ${alphaAuctionBidsTable.status} = 'active',
+        ${alphaAuctionBidsTable.settledAt} = NULL,
+        ${alphaAuctionBidsTable.updatedAt} = NOW()
+      RETURNING
+        ${alphaAuctionBidsTable.id} AS "id",
+        ${alphaAuctionBidsTable.auctionId} AS "auctionId",
+        ${alphaAuctionBidsTable.userId} AS "userId",
+        ${alphaAuctionBidsTable.amount} AS "amount",
+        ${alphaAuctionBidsTable.status} AS "status",
+        ${alphaAuctionBidsTable.createdAt} AS "createdAt",
+        ${alphaAuctionBidsTable.updatedAt} AS "updatedAt",
+        ${alphaAuctionBidsTable.settledAt} AS "settledAt"
+    `)).rows as Array<Omit<AlphaAuctionBid, "walletNetwork" | "walletCiphertext">>;
 
     if (!bid) throw new AuctionError("Your bid could not be saved.");
     await tx.insert(alphaAuctionBidEventsTable).values({

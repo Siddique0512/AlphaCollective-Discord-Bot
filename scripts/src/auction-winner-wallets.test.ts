@@ -55,7 +55,7 @@ test("public winner announcements expose controls, never wallet addresses or pri
   assert.deepEqual(payload.components[0]?.components.map(button => {
     const data = button.toJSON(); return "label" in data ? data.label : undefined;
   }),
-    ["My Winning Bid", "Winner Wallet"]);
+    ["My Winning Bid", "View Winner Wallet"]);
   for (const wallet of wallets) assert.ok(!JSON.stringify(payload).includes(wallet.address));
   assert.ok(!JSON.stringify(payload).includes('"label":"Submit Wallet"'));
 });
