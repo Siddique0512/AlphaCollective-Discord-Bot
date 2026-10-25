@@ -367,29 +367,23 @@ export async function placeAuctionBid(
       );
     }
 
+    // Drizzle's table insert includes wallet columns as DEFAULT even when no
+    // wallet value is supplied. Use an explicit core-column insert for legacy
+    // databases where the optional wallet migration is not installed.
     const [bid] = (await tx.execute(sql`
-      INSERT INTO ${alphaAuctionBidsTable} (
-        ${alphaAuctionBidsTable.auctionId},
-        ${alphaAuctionBidsTable.userId},
-        ${alphaAuctionBidsTable.amount},
-        ${alphaAuctionBidsTable.status}
+      INSERT INTO alpha_auction_bids (
+        auction_id, user_id, amount, status
       )
       VALUES (${auctionId}, ${userId}, ${amount}, 'active')
-      ON CONFLICT (${alphaAuctionBidsTable.auctionId}, ${alphaAuctionBidsTable.userId})
+      ON CONFLICT (auction_id, user_id)
       DO UPDATE SET
-        ${alphaAuctionBidsTable.amount} = EXCLUDED.amount,
-        ${alphaAuctionBidsTable.status} = 'active',
-        ${alphaAuctionBidsTable.settledAt} = NULL,
-        ${alphaAuctionBidsTable.updatedAt} = NOW()
+        amount = EXCLUDED.amount,
+        status = 'active',
+        settled_at = NULL,
+        updated_at = NOW()
       RETURNING
-        ${alphaAuctionBidsTable.id} AS "id",
-        ${alphaAuctionBidsTable.auctionId} AS "auctionId",
-        ${alphaAuctionBidsTable.userId} AS "userId",
-        ${alphaAuctionBidsTable.amount} AS "amount",
-        ${alphaAuctionBidsTable.status} AS "status",
-        ${alphaAuctionBidsTable.createdAt} AS "createdAt",
-        ${alphaAuctionBidsTable.updatedAt} AS "updatedAt",
-        ${alphaAuctionBidsTable.settledAt} AS "settledAt"
+        id, auction_id AS "auctionId", user_id AS "userId", amount, status,
+        created_at AS "createdAt", updated_at AS "updatedAt", settled_at AS "settledAt"
     `)).rows as Array<Omit<AlphaAuctionBid, "walletNetwork" | "walletCiphertext">>;
 
     if (!bid) throw new AuctionError("Your bid could not be saved.");

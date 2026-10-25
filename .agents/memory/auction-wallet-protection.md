@@ -27,3 +27,16 @@ receiving addresses unreadable, even when the database is fully preserved.
 
 **How to apply:** Do not regenerate the shared session secret as a hosting or
 restart cleanup step. Review encryption continuity before any future rotation.
+
+Core bid, refund, entry, and settlement paths must explicitly select/write only
+the established bid columns. Do not use whole-row ORM inserts or selects there
+while the additive wallet migration is pending; keep wallet-column access inside
+the winner wallet feature.
+
+**Why:** The deployed database can validly lack the new nullable wallet columns
+until the migration is approved. ORM whole-row operations may still reference
+those columns (including as `DEFAULT`), which can block ordinary auctions.
+
+**How to apply:** Test core auction operations against a temporary bid table
+without wallet columns. Never auto-migrate or make unrelated commands depend on
+wallet storage.

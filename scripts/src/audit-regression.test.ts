@@ -130,7 +130,8 @@ test("Treasury overflow rolls back settlement and a later valid settlement is ex
     const auction = await createAuction(auctionInput(guildId));
     await placeAuctionBid(guildId, auction.id, "member", 100);
     await assert.rejects(settleAuction(guildId, auction.id, true), /Treasury balance limit/);
-    const [bid] = await db.select().from(alphaAuctionBidsTable).where(eq(alphaAuctionBidsTable.auctionId, auction.id));
+    const [bid] = await db.select({ status: alphaAuctionBidsTable.status })
+      .from(alphaAuctionBidsTable).where(eq(alphaAuctionBidsTable.auctionId, auction.id));
     assert.equal(bid?.status, "active");
     assert.equal((await db.select().from(alphaTreasuryTransactionsTable).where(eq(alphaTreasuryTransactionsTable.guildId, guildId))).length, 0);
     await db.update(alphaTreasuriesTable).set({ balance: maxAlphaBalance - 60 }).where(eq(alphaTreasuriesTable.guildId, guildId));
