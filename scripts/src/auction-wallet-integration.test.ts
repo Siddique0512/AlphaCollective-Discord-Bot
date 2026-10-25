@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool, alphaAuctionsTable, alphaAuctionBidsTable, alphaBalancesTable,
   alphaTreasuriesTable, alphaTreasuryTransactionsTable, alphaAuctionAnnouncementsTable } from "@workspace/db";
-import { cancelAuctionBid, placeAuctionBid, settleAuction, getOpenAuctionsDue } from "./auction-service";
+import { cancelAuctionBid, getAuctionBids, placeAuctionBid, settleAuction, getOpenAuctionsDue } from "./auction-service";
 import { decryptAuctionWallet, walletContext } from "./auction-wallet";
 import { PostgresAuctionOutbox, dispatchAuctionAnnouncements } from "./auction-announcements";
 import { resolveSavedAuctionImage } from "./auction-image";
@@ -63,6 +63,7 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
         DROP COLUMN wallet_network, DROP COLUMN wallet_ciphertext`));
       const legacyBid = await placeAuctionBid("isolated", auction.id, "winner", 100, tx);
       assert.equal(legacyBid.walletCiphertext, null);
+      assert.equal((await getAuctionBids(auction.id, tx))[0]?.amount, 100);
       assert.equal((await tx.select().from(alphaBalancesTable)
         .where(eq(alphaBalancesTable.userId, "winner")))[0]?.balance, 400);
       const legacyRefund = await cancelAuctionBid("isolated", auction.id, "winner", tx);
