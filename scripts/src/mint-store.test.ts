@@ -20,7 +20,8 @@ test("PostgreSQL alert claims and cursors persist across store instances without
     assert.deepEqual(await second.cursor(9999), { after: 1000, before: 1100, next: "durable-page" });
     const alert: MintAlert = { chain: "ink", slug: "fixture", contract: `0x${"a".repeat(40)}`,
       name: "Fixture", timestamp: 1000, wallets: [], observedMints: 1,
-      activeOffers: 4, openseaUrl: "https://opensea.io/collection/fixture" };
+      activeOffers: 5, activeListings: 5, totalSupply: 100, listingPercent: 5,
+      openseaUrl: "https://opensea.io/collection/fixture" };
     const results = await Promise.all([first.claim(alert), second.claim(alert)]);
     assert.deepEqual(results.sort(), [false, true]);
     await first.sent(alert, "discord-message");

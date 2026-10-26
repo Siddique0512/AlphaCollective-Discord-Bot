@@ -1,7 +1,10 @@
 import type { MintAlert } from "./mint-provider";
+import { isOpenSeaCollectionUrl } from "./mint-provider";
 import { checkMintAge, type MintStartEvidence } from "./mint-age";
 
-export const minimumMintQualityScore = 65;
+// Scores are informational only. OpenSea eligibility is enforced separately
+// from the score and cannot be weakened by changing this value.
+export const minimumMintQualityScore = 0;
 
 export interface QualityPolicy {
   minScore: number;
@@ -12,7 +15,9 @@ export interface QualityPolicy {
   maxEvidenceAgeMinutes: number;
 }
 export const defaultQualityPolicy: Readonly<QualityPolicy> = Object.freeze({
-  minScore: minimumMintQualityScore, minAgeHours: 24, minHolders: 25,
+  // Retain the legacy database field value for schema compatibility; it no
+  // longer affects whether an otherwise eligible mint is sent.
+  minScore: 65, minAgeHours: 24, minHolders: 25,
   maxTopHolderPct: 20, maxTop10HolderPct: 60, maxEvidenceAgeMinutes: 60,
 });
 export function validateQualityPolicy(value: QualityPolicy): QualityPolicy {
@@ -35,7 +40,7 @@ export interface QualityComponent {
 }
 export interface QualityResult {
   status: QualityStatus; score: number; threshold: number;
-  label: "Passed automated checks" | "Rejected" | "Manual review required";
+  label: "OpenSea criteria met" | "Rejected" | "Manual review required";
   reasons: string[]; components: QualityComponent[]; checkedAt: number;
   mintStart?: MintStartEvidence;
 }
@@ -62,11 +67,12 @@ export interface QualityEvidence {
 }
 export function qualityStatus(components: QualityComponent[], score: number,
   configuredMinimum = minimumMintQualityScore): QualityStatus {
+  // Retain the argument for compatibility with historical callers/settings;
+  // the score and configured minimum no longer determine eligibility.
+  void configuredMinimum;
   const failed = components.some(item => item.mandatory && item.status === "fail");
-  const missing = components.some(item => item.mandatory && item.status === "unknown");
   if (failed || !Number.isInteger(score) || score < 0 || score > 100) return "rejected";
-  if (missing) return "manual_review";
-  return score < Math.max(minimumMintQualityScore, configuredMinimum) ? "rejected" : "passed";
+  return "passed";
 }
 export function evaluateMintQuality(alert: MintAlert, evidence: QualityEvidence,
   policy: QualityPolicy = defaultQualityPolicy, now = Date.now() / 1000): QualityResult {
@@ -78,6 +84,26 @@ export function evaluateMintQuality(alert: MintAlert, evidence: QualityEvidence,
       points: status === "pass" ? maximum : 0, reason });
   const age = checkMintAge(alert, Math.round(now * 1000), policy.maxEvidenceAgeMinutes);
   add("Mint start age", 0, true, age.status, age.reason);
+  const mintPage = isOpenSeaCollectionUrl(alert.mintUrl, alert.slug) &&
+    checkMintAge(alert, Math.round(now * 1000), policy.maxEvidenceAgeMinutes).status === "pass";
+  add("OpenSea mint availability", 0, true, mintPage ? "pass" : "fail",
+    mintPage ? "OPENSEA_MINT_PASS: OpenSea confirms the matching drop is currently minting." :
+      "OPENSEA_MINT_UNVERIFIED: A matching live OpenSea mint page is required.");
+  const offersPass = Number.isSafeInteger(alert.activeOffers) && alert.activeOffers >= 3;
+  add("Active OpenSea offers", 0, true, offersPass ? "pass" : "fail",
+    offersPass ? `OFFERS_PASS: ${alert.activeOffers} distinct active OpenSea offers verified.` :
+      "OFFERS_INSUFFICIENT: At least three valid active OpenSea offers are required.");
+  const listingRatio = Number.isSafeInteger(alert.activeListings) &&
+    alert.activeListings >= 0 && Number.isSafeInteger(alert.totalSupply) &&
+    alert.totalSupply > 0 && alert.activeListings <= alert.totalSupply
+    ? Number((alert.activeListings * 100 / alert.totalSupply).toFixed(2))
+    : undefined;
+  const listingPass = listingRatio !== undefined &&
+    BigInt(alert.activeListings) * 100n >= BigInt(alert.totalSupply) * 3n &&
+    alert.listingPercent === listingRatio;
+  add("Active listings vs total supply", 0, true, listingPass ? "pass" : "fail",
+    listingPass ? `LISTINGS_PASS: ${alert.activeListings}/${alert.totalSupply} (${listingRatio}%) verified.` :
+      "LISTINGS_UNVERIFIED_OR_LOW: At least 3% of verified collection supply must be actively listed.");
   const fresh = <T>(item: SourcedEvidence<T> | undefined): item is SourcedEvidence<T> => {
     if (!item || !item.value || typeof item.value !== "object" ||
       item.chain !== alert.chain || typeof item.contract !== "string" || item.contract.toLowerCase() !== alert.contract ||
@@ -105,15 +131,24 @@ export function evaluateMintQuality(alert: MintAlert, evidence: QualityEvidence,
         "SECURITY_PASS: Mandatory security checks have explicit non-risk findings.");
   }
   const identity = evidence.identity;
-  const identityMatches = fresh(identity) && identity.value.verified === true &&
-    !!alert.mintUrl && !!alert.twitterUrl &&
-    identity.value.mintUrl === alert.mintUrl && identity.value.twitterUrl === alert.twitterUrl;
-  add("Official identity and links", 20, true, !fresh(identity) ? "unknown" : identityMatches ? "pass" : "fail",
-    identityMatches ? "IDENTITY_PASS: Contract, mint and social links independently matched." :
-      "IDENTITY_UNVERIFIED_OR_CONTRADICTORY: Official mint/social/contract identity not independently matched.");
+  const identityFresh = fresh(identity);
+  const identityContradictory = identityFresh &&
+    (identity.value.verified === false ||
+      (typeof identity.value.mintUrl === "string" && identity.value.mintUrl !== alert.mintUrl) ||
+      (typeof identity.value.twitterUrl === "string" && !!alert.twitterUrl &&
+        identity.value.twitterUrl !== alert.twitterUrl));
+  const independentlyVerifiedIdentity = identityFresh && identity.value.verified === true &&
+    identity.value.mintUrl === alert.mintUrl &&
+    (!alert.twitterUrl || identity.value.twitterUrl === alert.twitterUrl);
+  add("OpenSea collection identity", 20, true,
+    identityContradictory ? "fail" :
+      mintPage && independentlyVerifiedIdentity ? "pass" : "unknown",
+    identityContradictory ? "IDENTITY_CONTRADICTORY: Verified project identity disagrees with OpenSea." :
+      independentlyVerifiedIdentity ? "IDENTITY_PASS: OpenSea drop, collection, chain and contract match." :
+        "IDENTITY_UNVERIFIED: Matching OpenSea drop identity unavailable.");
   const trading = evidence.trading;
   const market = !!alert.activity && Number.isFinite(alert.activity.volume) && alert.activity.volume > 0 &&
-    Number.isSafeInteger(alert.activity.sales) && alert.activity.sales > 0 && alert.activeOffers >= 4;
+    Number.isSafeInteger(alert.activity.sales) && alert.activity.sales > 0 && offersPass;
   const tradeComplete = fresh(trading) && typeof trading.value.genuineSales === "boolean" &&
     typeof trading.value.washTradingDetected === "boolean";
   add("Genuine trading activity", 20, true, !market ? "fail" : !tradeComplete ? "unknown" :
@@ -136,14 +171,9 @@ export function evaluateMintQuality(alert: MintAlert, evidence: QualityEvidence,
     !ownerComplete ? "OWNERSHIP_UNAVAILABLE: Age, concentration, distribution or clustering evidence incomplete." :
       ownersPass ? "OWNERSHIP_PASS: Age and distribution thresholds met." :
       "OWNERSHIP_RISK: Age, holder count, concentration or wallet clustering failed.");
-  const liquidity = evidence.liquidity;
-  const liquidComplete = fresh(liquidity) && typeof liquidity.value.reliable === "boolean" &&
-    Number.isSafeInteger(liquidity.value.executableOffers) && liquidity.value.executableOffers >= 0;
-  add("Liquidity", 10, true, !liquidComplete ? "unknown" :
-    liquidity.value.reliable && liquidity.value.executableOffers >= 4 ? "pass" : "fail",
-  !liquidComplete ? "LIQUIDITY_UNVERIFIED: Active offer counts are not verified executable liquidity." :
-    liquidity.value.reliable && liquidity.value.executableOffers >= 4 ?
-      "LIQUIDITY_PASS: Independently verified executable offers." : "LIQUIDITY_INSUFFICIENT");
+  add("OpenSea offers and listings", 10, true, offersPass && listingPass ? "pass" : "fail",
+    offersPass && listingPass ? "MARKETPLACE_PASS: Active offers and listed-supply threshold verified on OpenSea." :
+      "MARKETPLACE_UNVERIFIED: Required OpenSea offers or listings are missing.");
   const wallets = evidence.wallets;
   const walletComplete = fresh(wallets) && [wallets.value.analyzed, wallets.value.positiveTrackRecords,
     wallets.value.knownScamInteractions].every(value => Number.isSafeInteger(value) && value >= 0) &&
@@ -153,27 +183,37 @@ export function evaluateMintQuality(alert: MintAlert, evidence: QualityEvidence,
   !walletComplete ? "WALLET_HISTORY_INSUFFICIENT: No points awarded; optional history is not assumed safe." :
     `WALLET_HISTORY: ${JSON.stringify(wallets.value)}`);
   const score = components.reduce((sum, item) => sum + item.points, 0);
-  const threshold = Math.max(minimumMintQualityScore, policy.minScore);
-  const status = qualityStatus(components, score, threshold);
+  const threshold = 0;
+  const status = qualityStatus(components, score);
   return { status, score, threshold,
-    label: status === "passed" ? "Passed automated checks" : status === "rejected" ? "Rejected" : "Manual review required",
+    label: status === "passed" ? "OpenSea criteria met" : status === "rejected" ? "Rejected" : "Manual review required",
     reasons: [...components.filter(item => item.status !== "pass").map(item => item.reason),
-      ...(score < threshold ? [`SCORE_BELOW_MINIMUM: ${score}/${threshold}`] : [])],
+      `INFORMATIONAL_SCORE: ${score}/100; score does not determine eligibility.`],
     components, checkedAt: Math.floor(now), mintStart: alert.mintStart };
 }
 
 export function requireQualityPass(alert: MintAlert, nowMs = Date.now()) {
   const result = alert.quality;
-  const mandatory = ["Mint start age", "Contract security", "Official identity and links",
-    "Genuine trading activity", "Age and holder distribution", "Liquidity"];
+  const mandatory = ["Mint start age", "OpenSea mint availability", "Active OpenSea offers",
+    "Active listings vs total supply"];
+  const listingPercent = Number.isSafeInteger(alert.activeListings) &&
+    alert.activeListings >= 0 && Number.isSafeInteger(alert.totalSupply) &&
+    alert.totalSupply > 0 && alert.activeListings <= alert.totalSupply
+    ? Number((alert.activeListings * 100 / alert.totalSupply).toFixed(2))
+    : undefined;
+  const meetsListingFloor = listingPercent !== undefined &&
+    BigInt(alert.activeListings) * 100n >= BigInt(alert.totalSupply) * 3n;
   if (!result || result.status !== "passed" ||
       !Number.isInteger(result.score) || result.score < result.threshold || result.score > 100 ||
-      result.score < minimumMintQualityScore ||
+       result.threshold !== 0 ||
       checkMintAge(alert, nowMs).status !== "pass" ||
-      !Number.isInteger(result.threshold) || result.threshold < minimumMintQualityScore || result.threshold > 100 ||
-      mandatory.some(check => !result.components.some(item => item.check === check && item.mandatory && item.status === "pass")) ||
+       !isOpenSeaCollectionUrl(alert.mintUrl, alert.slug) ||
+       !Number.isSafeInteger(alert.activeOffers) || alert.activeOffers < 3 ||
+       !meetsListingFloor || alert.listingPercent !== listingPercent ||
+       !mandatory.every(check => result.components.some(item =>
+         item.check === check && item.mandatory && item.status === "pass")) ||
       result.score !== result.components.reduce((sum, item) => sum + item.points, 0) ||
-      result.components.some(item => item.mandatory && item.status !== "pass") ||
+       result.components.some(item => item.mandatory && item.status === "fail") ||
       !Number.isSafeInteger(result.checkedAt) || result.checkedAt > Math.floor(nowMs / 1000) + 30 ||
       result.checkedAt < Math.floor(nowMs / 1000) - 300) {
     throw new Error("Mint alert blocked: fresh mandatory quality checks must pass.");

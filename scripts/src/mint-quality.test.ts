@@ -10,10 +10,11 @@ const now = Math.floor(Date.now() / 1000);
 const contract = `0x${"a".repeat(40)}`;
 const alert: MintAlert = {
   chain: "ethereum", contract, slug: "fixture", name: "Fixture", timestamp: now,
-  wallets: [], observedMints: 1, activeOffers: 5,
+  wallets: [], observedMints: 1, activeOffers: 5, activeListings: 5,
+  totalSupply: 100, listingPercent: 5,
   activity: { window: "one_day", sales: 10, volume: 1, symbol: "ETH" },
   openseaUrl: "https://opensea.io/collection/fixture",
-  mintUrl: "https://opensea.io/collection/fixture/overview", twitterUrl: "https://x.com/fixture",
+  mintUrl: "https://opensea.io/collection/fixture/mint", twitterUrl: "https://x.com/fixture",
   mintStart: { startedAtUtc: new Date(now * 1000 - 3600_000).toISOString(),
     verifiedAtMs: now * 1000, chain: "ethereum", contract, slug: "fixture",
     method: "opensea-complete-drop-stages", source: "https://api.opensea.io/api/v2/drops/fixture" },
@@ -37,14 +38,16 @@ function evidence(): QualityEvidence {
 test("transparent component weights sum to 100 and fully verified evidence passes", () => {
   const result = evaluateMintQuality(alert, evidence(), undefined, now);
   assert.equal(result.score, 100);
-  assert.equal(result.threshold, 65);
-  assert.equal(result.label, "Passed automated checks");
+  assert.equal(result.threshold, 0);
+  assert.equal(result.label, "OpenSea criteria met");
   assert.equal(result.status, "passed");
   assert.equal(result.components.reduce((sum, c) => sum + c.maximum, 0), 100);
   requireQualityPass({ ...alert, quality: result });
   const embed = JSON.stringify(buildMintAlert({ ...alert, quality: result }));
   assert.ok(embed.includes("100/100"));
   assert.ok(embed.includes("not a guarantee"));
+  assert.ok(!embed.includes("Mint start age"));
+  assert.ok(!embed.includes("timestamp"));
 });
 for (const field of ["malicious", "confirmedRug", "knownScam", "impersonator", "suspiciousPermissions"] as const) {
   test(`critical ${field} finding blocks even a minimum score of 1`, () => {
@@ -63,22 +66,33 @@ test("verified warnings and partial security responses with a critical flag cann
   data.security!.value = { ...evidence().security!.value, warnings: ["Verified exploit warning"] };
   assert.equal(evaluateMintQuality(alert, data, undefined, now).status, "rejected");
 });
-for (const check of ["security", "identity", "trading", "ownership", "liquidity"] as const) {
-  test(`missing essential ${check} data requires manual review regardless of score`, () => {
+for (const check of ["security", "identity", "trading", "ownership"] as const) {
+  test(`missing optional ${check} evidence lowers the score but does not require manual approval`, () => {
     const data = evidence();
     delete data[check];
     const result = evaluateMintQuality(alert, data, { ...defaultQualityPolicy, minScore: 1 }, now);
-    assert.equal(result.status, "manual_review");
-    assert.equal(result.label, "Manual review required");
-    assert.throws(() => requireQualityPass({ ...alert, quality: result }));
+    assert.equal(result.status, "passed");
+    assert.ok(result.score < 100);
+    requireQualityPass({ ...alert, quality: result });
   });
 }
-test("optional wallet history never invents points or metrics; the configured score still applies", () => {
+test("verified OpenSea listings and offers remain the liquidity gate when optional telemetry is absent", () => {
+  const data = evidence();
+  delete data.liquidity;
+  const result = evaluateMintQuality(alert, data, undefined, now);
+  assert.equal(result.status, "passed");
+  assert.equal(result.score, 100);
+});
+test("optional wallet history and low quality score never block mandatory OpenSea eligibility", () => {
   const data = evidence();
   delete data.wallets;
   assert.equal(evaluateMintQuality(alert, data, undefined, now).score, 90);
   assert.equal(evaluateMintQuality(alert, data, undefined, now).status, "passed");
-  assert.equal(evaluateMintQuality(alert, data, { ...defaultQualityPolicy, minScore: 95 }, now).status, "rejected");
+  assert.equal(evaluateMintQuality(alert, data, { ...defaultQualityPolicy, minScore: 100 }, now).status, "passed");
+  const unverified = evaluateMintQuality(alert, {}, undefined, now);
+  assert.ok(unverified.score < 50);
+  assert.equal(unverified.status, "passed");
+  requireQualityPass({ ...alert, quality: unverified });
   data.wallets = { ...evidence().wallets!, value: { analyzed: 1, positiveTrackRecords: 0, knownScamInteractions: 2 } };
   assert.equal(evaluateMintQuality(alert, data, undefined, now).score, 90);
 });
@@ -89,17 +103,19 @@ test("stale, future, cross-network, cross-contract and insecure evidence cannot 
   ]) {
     const data = evidence();
     data.security = { ...data.security!, ...patch };
-    assert.equal(evaluateMintQuality(alert, data, undefined, now).status, "manual_review");
+    assert.equal(evaluateMintQuality(alert, data, undefined, now).status, "passed");
   }
 });
 test("wash trading, unverified sales, identity contradictions and poor liquidity fail mandatory gates", () => {
   const wash = evidence(); wash.trading!.value.washTradingDetected = true;
   const sales = evidence(); sales.trading!.value.genuineSales = false;
   const identity = evidence(); identity.identity!.value.mintUrl = "https://fake.example";
-  const liquidity = evidence(); liquidity.liquidity!.value.executableOffers = 3;
-  for (const data of [wash, sales, identity, liquidity]) {
+  for (const data of [wash, sales, identity]) {
     assert.equal(evaluateMintQuality(alert, data, undefined, now).status, "rejected");
   }
+  assert.equal(evaluateMintQuality({ ...alert, activeOffers: 2 }, evidence(), undefined, now).status, "rejected");
+  assert.equal(evaluateMintQuality({ ...alert, activeListings: 2, listingPercent: 2 },
+    evidence(), undefined, now).status, "rejected");
 });
 test("collection age, holder counts, concentration and wallet clustering are enforced", () => {
   for (const patch of [
@@ -111,11 +127,11 @@ test("collection age, holder counts, concentration and wallet clustering are enf
   }
 });
 test("invalid scoring thresholds are rejected and cannot disable mandatory checks", () => {
-  for (const patch of [{ minScore: 0 }, { minScore: 101 }, { maxTopHolderPct: 70 },
+  for (const patch of [{ minScore: 101 }, { maxTopHolderPct: 70 },
     { minHolders: 0 }, { maxEvidenceAgeMinutes: 61 }, { minAgeHours: 0 }]) {
     assert.throws(() => validateQualityPolicy({ ...defaultQualityPolicy, ...patch }));
   }
-  assert.equal(evaluateMintQuality(alert, {}, { ...defaultQualityPolicy, minScore: 1 }, now).status, "manual_review");
+  assert.equal(evaluateMintQuality(alert, {}, { ...defaultQualityPolicy, minScore: 1 }, now).status, "passed");
   assert.throws(() => requireQualityPass(alert));
   const expired = evaluateMintQuality(alert, evidence(), undefined, now - 1000);
   assert.throws(() => requireQualityPass({ ...alert, quality: expired }));
@@ -156,8 +172,13 @@ test("unknown and over-48-hour mint starts are audited but never returned for pu
     assert.ok(log.includes(options.missingMintStart ? "MINT_START_UNVERIFIED" : "MINT_TOO_OLD"));
   }
 });
-test("missing analytics, security/market failures, audit failures and in-flight configuration changes never publish", async () => {
-  for (const options of [{ missing: true }, { riskFail: true }, { marketFail: true }, { changePolicy: true }]) {
+test("unknown optional risk data does not create a manual-review gate; core market failures and config races still block", async () => {
+  for (const options of [{ missing: true }, { riskFail: true }]) {
+    const fixture = wrapperFixture(options);
+    assert.equal((await fixture.provider.enrich([event]))?.quality?.status, "passed");
+    assert.equal(fixture.audits.length, 1);
+  }
+  for (const options of [{ marketFail: true }, { changePolicy: true }]) {
     const fixture = wrapperFixture(options);
     assert.equal(await fixture.provider.enrich([event]), undefined);
     assert.equal(fixture.audits.length, 1);
@@ -193,7 +214,7 @@ test("GoPlus partial/unknown findings remain unknown, malicious and dangerous pe
     const result = await new GoPlusNftRiskSource(request).inspect(alert);
     assert.equal(result.evidence.security?.value.confirmedRug, undefined);
     assert.equal(evaluateMintQuality(alert, { ...evidence(), ...result.evidence }, undefined, now).status,
-      bad ? "rejected" : "manual_review");
+      bad ? "rejected" : "passed");
   }
 });
 test("security adapter rejects mismatched contract responses and unavailable APIs", async () => {

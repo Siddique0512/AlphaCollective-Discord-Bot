@@ -1,6 +1,6 @@
 import { mintActivityPolicy, type MintActivityPolicy, type WalletHistory } from "./mint-policy";
 import type { QualityResult } from "./mint-quality";
-import { openSeaMintStart, type MintStartEvidence } from "./mint-age";
+import { checkMintAge, openSeaMintStart, type MintStartEvidence } from "./mint-age";
 
 // OpenSea REST v2 only. Remote metadata is never fetched as an arbitrary URL.
 export const mintNetworks = ["ethereum", "robinhood", "ink"] as const;
@@ -16,6 +16,32 @@ function list(value: unknown): unknown[] { return Array.isArray(value) ? value :
 export function text(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
+function positiveSafeInteger(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^\d{1,16}$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+function unixSeconds(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+  if (typeof value === "string" && /^\d{1,12}$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed)) return parsed;
+  }
+  return undefined;
+}
+function hasPositiveOrderPrice(value: unknown) {
+  const price = object(value);
+  return typeof price.value === "string" && /^\d{1,80}$/.test(price.value) &&
+    BigInt(price.value) > 0n && typeof price.currency === "string" &&
+    !!price.currency && Number.isSafeInteger(price.decimals) &&
+    Number(price.decimals) >= 0 && Number(price.decimals) <= 36;
+}
+function validOrderHash(value: unknown) {
+  return typeof value === "string" && /^0x[a-f0-9]{64}$/i.test(value);
+}
 export function httpsUrl(value: unknown, host?: string): string | undefined {
   try {
     const url = new URL(String(value));
@@ -23,6 +49,15 @@ export function httpsUrl(value: unknown, host?: string): string | undefined {
     if (host && url.hostname !== host) return;
     return url.href.length <= 512 ? url.href : undefined;
   } catch { return; }
+}
+export function isOpenSeaCollectionUrl(value: unknown, slug: string) {
+  const url = httpsUrl(value, "opensea.io");
+  if (!url) return false;
+  try {
+    const segments = new URL(url).pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    return segments[0] === "collection" && segments[1] === slug;
+  }
+  catch { return false; }
 }
 export interface MintEvent {
   chain: string; slug: string; contract: string; wallet: string;
@@ -50,6 +85,7 @@ export function parseMintEvent(value: unknown): MintEvent | undefined {
 export interface MintAlert {
   chain: string; slug: string; contract: string; name: string; timestamp: number;
   wallets: string[]; observedMints: number; activeOffers: number;
+  activeListings: number; totalSupply: number; listingPercent: number;
   openseaUrl: string; mintUrl?: string; twitterUrl?: string; logoUrl?: string;
   tier?: string; floor?: string; progress?: string;
   activity?: { window: string; sales: number; volume: number; symbol: string };
@@ -97,6 +133,84 @@ export class OpenSeaMintProvider {
       .filter((event): event is MintEvent => !!event), next: text(result.next) };
   }
 
+  private async countActiveOffers(slug: string, chain: string,
+    contracts: Set<string>, signal?: AbortSignal): Promise<number | undefined> {
+    const hashes = new Set<string>();
+    let next: string | undefined;
+    const now = Math.floor(Date.now() / 1000);
+    for (let page = 0; page < 100; page++) {
+      const query = new URLSearchParams({ limit: "100" });
+      if (next) query.set("next", next);
+      const result = await this.get(`/offers/collection/${slug}?${query}`, signal);
+      if (!Array.isArray(result.offers) ||
+          (result.next !== undefined && result.next !== null &&
+            typeof result.next !== "string")) return;
+      for (const value of result.offers) {
+        const offer = object(value);
+        const asset = object(offer.asset);
+        const criteria = object(offer.criteria);
+        const parameters = object(object(offer.protocol_data).parameters);
+        const start = unixSeconds(parameters.startTime);
+        const end = unixSeconds(parameters.endTime);
+        const hash = text(offer.order_hash);
+        const remaining = positiveSafeInteger(offer.remaining_quantity);
+        if (offer.chain !== chain || offer.status !== "ACTIVE" || !remaining ||
+            !hash || !validOrderHash(hash) || !hasPositiveOrderPrice(offer.price_per_item) ||
+            start === undefined || end === undefined || start > now || end <= now ||
+            (text(asset.contract) &&
+              !contracts.has(String(asset.contract).toLowerCase())) ||
+            (!text(asset.contract) && Object.keys(criteria).length === 0)) continue;
+        hashes.add(hash.toLowerCase());
+      }
+      const following = text(result.next);
+      if (!following) return hashes.size;
+      if (following === next) return;
+      next = following;
+    }
+    // An incomplete cursor walk must not be presented as an exact count.
+    return;
+  }
+
+  private async countActiveListings(slug: string, chain: string,
+    contracts: Set<string>, signal?: AbortSignal): Promise<number | undefined> {
+    const tokens = new Set<string>();
+    let next: string | undefined;
+    const now = Math.floor(Date.now() / 1000);
+    for (let page = 0; page < 100; page++) {
+      const query = new URLSearchParams({ limit: "100" });
+      if (next) query.set("next", next);
+      const result = await this.get(`/listings/collection/${slug}/all?${query}`, signal);
+      if (!Array.isArray(result.listings) ||
+          (result.next !== undefined && result.next !== null &&
+            typeof result.next !== "string")) return;
+      for (const value of result.listings) {
+        const listing = object(value);
+        const asset = object(listing.asset);
+        const contract = text(asset.contract)?.toLowerCase();
+        const identifier = text(asset.identifier);
+        const parameters = object(object(listing.protocol_data).parameters);
+        const offeredItems = list(parameters.offer);
+        const item = object(offeredItems[0]);
+        const start = unixSeconds(parameters.startTime);
+        const end = unixSeconds(parameters.endTime);
+        const remaining = positiveSafeInteger(listing.remaining_quantity);
+        if (listing.chain !== chain || listing.status !== "ACTIVE" || !remaining ||
+            !validOrderHash(listing.order_hash) || !hasPositiveOrderPrice(listing.price_per_item) ||
+            !contract || !contracts.has(contract) || !identifier || !/^\d{1,78}$/.test(identifier) ||
+            offeredItems.length !== 1 || String(item.token).toLowerCase() !== contract ||
+            String(item.identifierOrCriteria) !== identifier ||
+            ![2, 3].includes(Number(item.itemType)) ||
+            start === undefined || end === undefined || start > now || end <= now) continue;
+        tokens.add(`${contract}:${identifier}`);
+      }
+      const following = text(result.next);
+      if (!following) return tokens.size;
+      if (following === next) return;
+      next = following;
+    }
+    return;
+  }
+
   async enrich(events: MintEvent[], signal?: AbortSignal,
     onReject: (reason: string) => void = () => {}): Promise<MintAlert | undefined> {
     const event = events[0];
@@ -117,7 +231,9 @@ export class OpenSeaMintProvider {
         })) return reject("COLLECTION_IDENTITY_OR_FLAGS_FAILED: Disabled, unknown, NSFW or contract/chain mismatch.");
     const openseaUrl = httpsUrl(collection.opensea_url, "opensea.io");
     const name = text(collection.name);
-    if (!openseaUrl || !name) return reject("COLLECTION_METADATA_INVALID: Trusted OpenSea URL or name missing.");
+    if (!openseaUrl || !isOpenSeaCollectionUrl(openseaUrl, event.slug) || !name) {
+      return reject("COLLECTION_METADATA_INVALID: Matching OpenSea collection URL or name missing.");
+    }
     // OpenSea's positive disabled flag is mandatory above. Honor additional
     // explicit warnings if present, but never infer "rug free" from their absence.
     if (collection.is_suspicious === true || collection.is_rugged === true) {
@@ -145,37 +261,27 @@ export class OpenSeaMintProvider {
       return reject("RECENT_ACTIVITY_BELOW_THRESHOLD_OR_UNRELIABLE: Volume, sales or currency validation failed.");
     }
 
-    // Count unique, currently active EVM offers on this network. Fail closed if
-    // OpenSea omits the status, identity, expiry, or remaining quantity.
-    const hashes = new Set<string>();
-    let next: string | undefined;
-    for (let page = 0; page < 3; page++) {
-      const query = new URLSearchParams({ limit: "100" });
-      if (next) query.set("next", next);
-      const result = await this.get(`/offers/collection/${slug}?${query}`, signal);
-      if (!Array.isArray(result.offers)) throw new Error("OpenSea offers missing.");
-      const now = Date.now() / 1000;
-      for (const value of result.offers) {
-        const offer = object(value);
-        const parameters = object(object(offer.protocol_data).parameters);
-        const hash = text(offer.order_hash);
-        const start = Number(parameters.startTime);
-        const end = Number(parameters.endTime);
-        if (offer.chain === event.chain && offer.status === "ACTIVE" &&
-            typeof offer.remaining_quantity === "number" && offer.remaining_quantity > 0 &&
-            hash && /^0x[a-f0-9]{64}$/i.test(hash) &&
-            Number.isFinite(start) && Number.isFinite(end) && start <= now && end > now) {
-          hashes.add(hash.toLowerCase());
-        }
-      }
-      next = text(result.next);
-      if (hashes.size >= this.policy.minOffers || !next) break;
+    const contracts = new Set(list(collection.contracts).map(object)
+      .filter(item => item.chain === event.chain)
+      .map(item => text(item.address)?.toLowerCase())
+      .filter((value): value is string => !!value));
+    const totalSupply = positiveSafeInteger(collection.total_supply);
+    if (!totalSupply) return reject("LISTING_SUPPLY_UNAVAILABLE");
+    const activeOffers = await this.countActiveOffers(slug, event.chain, contracts, signal);
+    if (activeOffers === undefined) return reject("ACTIVE_OFFER_COUNT_UNAVAILABLE");
+    if (activeOffers < this.policy.minOffers) return reject("INSUFFICIENT_ACTIVE_OFFERS");
+    const activeListings = await this.countActiveListings(slug, event.chain, contracts, signal);
+    if (activeListings === undefined) return reject("ACTIVE_LISTING_COUNT_UNAVAILABLE");
+    if (activeListings > totalSupply) return reject("ACTIVE_LISTING_COUNT_EXCEEDS_SUPPLY");
+    const listingPercent = Number((activeListings * 100 / totalSupply).toFixed(2));
+    if (BigInt(activeListings) * 100n < BigInt(totalSupply) * 3n) {
+      return reject("LISTED_SUPPLY_BELOW_3_PERCENT");
     }
-    if (hashes.size < this.policy.minOffers) return reject("INSUFFICIENT_ACTIVE_OFFERS");
     const alert: MintAlert = { chain: event.chain, slug: event.slug,
       contract: event.contract, name, timestamp: Math.max(...events.map(e => e.timestamp)),
       wallets: [...new Set(events.map(e => e.wallet))], observedMints: events.length,
-      activeOffers: hashes.size, openseaUrl, logoUrl: httpsUrl(collection.image_url),
+      activeOffers, activeListings, totalSupply, listingPercent,
+      openseaUrl, logoUrl: httpsUrl(collection.image_url),
       activity: { window: this.policy.window, sales: recent.sales,
         volume: recent.volume, symbol } };
     const twitter = text(collection.twitter_username)?.replace(/^@/, "");
@@ -188,24 +294,32 @@ export class OpenSeaMintProvider {
         alert.floor = `${stats.floor_price} ${String(stats.floor_price_symbol).slice(0, 20)}`;
       }
     }
+    let drop: RecordValue;
     try {
-      const drop = await this.get(`/drops/${slug}`, signal);
-      alert.mintStart = openSeaMintStart(drop, event);
-      if (drop.chain === event.chain &&
-          text(drop.contract_address)?.toLowerCase() === event.contract &&
-          drop.collection_slug === event.slug && drop.is_minting === true) {
-        alert.mintUrl = httpsUrl(drop.opensea_url, "opensea.io");
-        const stage = object(drop.active_stage);
-        alert.tier = text(stage.label) ?? text(stage.stage_type);
-        const minted = text(drop.total_supply);
-        const maximum = text(drop.max_supply);
-        if (minted && maximum && /^\d{1,30}$/.test(minted) && /^\d{1,30}$/.test(maximum) &&
-            BigInt(maximum) > 0n && BigInt(minted) <= BigInt(maximum)) {
-          alert.progress = `${minted} / ${maximum} (${BigInt(minted) * 100n / BigInt(maximum)}%)`;
-        }
-      }
+      drop = await this.get(`/drops/${slug}`, signal);
     } catch (error) {
-      if (!(error instanceof OpenSeaError && error.status === 404)) throw error;
+      if (error instanceof OpenSeaError && error.status === 404) {
+        return reject("OPENSEA_DROP_NOT_FOUND");
+      }
+      throw error;
+    }
+    const mintStart = openSeaMintStart(drop, event);
+    const mintUrl = httpsUrl(drop.opensea_url, "opensea.io");
+    if (!mintStart || !mintUrl || !isOpenSeaCollectionUrl(mintUrl, event.slug)) {
+      return reject("OPENSEA_MINT_NOT_CONFIRMED: Matching live OpenSea drop or start schedule missing.");
+    }
+    if (checkMintAge({ ...event, mintStart }).status !== "pass") {
+      return reject("MINT_START_UNVERIFIED_OR_OLDER_THAN_48_HOURS");
+    }
+    alert.mintStart = mintStart;
+    alert.mintUrl = mintUrl;
+    const stage = object(drop.active_stage);
+    alert.tier = text(stage.label) ?? text(stage.stage_type);
+    const minted = text(drop.total_supply);
+    const maximum = text(drop.max_supply);
+    if (minted && maximum && /^\d{1,30}$/.test(minted) && /^\d{1,30}$/.test(maximum) &&
+        BigInt(maximum) > 0n && BigInt(minted) <= BigInt(maximum)) {
+      alert.progress = `${minted} / ${maximum} (${BigInt(minted) * 100n / BigInt(maximum)}%)`;
     }
     return alert;
   }

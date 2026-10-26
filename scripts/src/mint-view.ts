@@ -34,24 +34,27 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     .setDescription("**NFT Mint Activity Detected**\nLive observations from OpenSea. Not a safety rating or financial advice.")
     .addFields(
       { name: "⛓ Network", value: escapeMarkdown(alert.chain), inline: true },
+       { name: "Collection contract", value: `\`${alert.contract}\``, inline: true },
       { name: "👛 Observed activity", value: `${alert.wallets.length} wallet(s) · ${alert.observedMints} mint event(s) in this batch`, inline: true },
-      { name: "OpenSea offers", value: `At least ${alert.activeOffers} active offers observed · does not guarantee safety` },
+       { name: "OpenSea offers", value: `${alert.activeOffers} distinct active offers verified · 5–10 preferred, 3 minimum` },
+       { name: "Verified active listings", value: `${alert.activeListings} / ${alert.totalSupply} NFTs (${alert.listingPercent}%)` },
     )
-    .setFooter({ text: "AlphaCollective · OpenSea data" })
-    .setTimestamp(alert.timestamp * 1000);
+     .setFooter({ text: "AlphaCollective · OpenSea data" });
   for (const wallet of alert.wallets.slice(0, 5)) {
     embed.addFields({ name: "Wallet address", value: walletDetails(alert, wallet) });
   }
   if (alert.activity) embed.addFields({ name: "Recent trading activity",
     value: `${alert.activity.window === "one_hour" ? "1h" : "24h"} · ${alert.activity.sales} sales · ${alert.activity.volume} ${escapeMarkdown(alert.activity.symbol)}` });
   if (alert.logoUrl) embed.setThumbnail(alert.logoUrl);
-  if (alert.quality) embed.addFields({ name: "Quality checks",
+  if (alert.quality) embed.addFields({ name: "Opportunity score",
     value: `**${alert.quality.score}/100 · ${alert.quality.label}**\n` +
-      alert.quality.components.map(item => item.maximum === 0 ?
-        `${item.check}: ${item.status === "pass" ? "Passed" : "Not passed"}` :
-        `${item.check}: ${item.points}/${item.maximum}`).join(" · ") +
+      alert.quality.components.filter(item => item.check !== "Mint start age").map(item => {
+        const points = item.status === "pass" ? `${item.points}/${item.maximum}` :
+          item.status === "unknown" ? `Unverified · 0/${item.maximum}` : `Failed · 0/${item.maximum}`;
+        return item.maximum === 0 ? `${item.check}: ${item.status === "pass" ? "Passed" : "Not passed"}` :
+          `${item.check}: ${points}`;
+      }).join(" · ") +
       "\nAutomated screening only; not a guarantee against scams." });
-  if (alert.tier) embed.addFields({ name: "Mint stage / tier", value: escapeMarkdown(alert.tier).slice(0, 200), inline: true });
   if (alert.floor) embed.addFields({ name: "Floor price", value: escapeMarkdown(alert.floor), inline: true });
   if (alert.progress) embed.addFields({ name: "Mint progress", value: alert.progress, inline: true });
   const buttons = new ActionRowBuilder<ButtonBuilder>();

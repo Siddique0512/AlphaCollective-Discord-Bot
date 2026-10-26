@@ -15,8 +15,9 @@ function proof(startedAtUtc: string): MintStartEvidence {
 }
 function candidate(start: string | undefined): MintAlert {
   return { ...identity, name: "Example", timestamp: nowMs / 1000, wallets: [],
-    activeOffers: 5, observedMints: 1, activity: { window: "one_day", sales: 10, volume: 1, symbol: "ETH" },
-    mintUrl: "https://opensea.io/collection/example/overview",
+    activeOffers: 5, activeListings: 5, totalSupply: 100, listingPercent: 5,
+    observedMints: 1, activity: { window: "one_day", sales: 10, volume: 1, symbol: "ETH" },
+    mintUrl: "https://opensea.io/collection/example/mint",
     openseaUrl: "https://opensea.io/collection/example", twitterUrl: "https://x.com/example",
     mintStart: start ? proof(start) : undefined };
 }
@@ -99,17 +100,16 @@ test("partial, malformed or contradictory stage schedules never manufacture a mi
 });
 const passing: QualityComponent[] = [{ check: "Example mandatory check", mandatory: true,
   status: "pass", points: 0, maximum: 0, reason: "fixture" }];
-for (const score of [64, 65, 66]) {
-  test(`quality score ${score} is ${score < 65 ? "rejected" : "accepted"} at the 65 floor`, () => {
-    assert.equal(qualityStatus(passing, score), score < 65 ? "rejected" : "passed");
-    // Legacy policy cannot weaken the new floor without altering stored records.
-    assert.equal(qualityStatus(passing, score, 50), score < 65 ? "rejected" : "passed");
+for (const score of [0, 30, 49, 64, 65, 66]) {
+  test(`quality score ${score} remains informational and does not gate eligibility`, () => {
+    assert.equal(qualityStatus(passing, score), "passed");
+    assert.equal(qualityStatus(passing, score, 50), "passed");
   });
 }
-test("65 and higher cannot override a failed mandatory check or missing essential evidence", () => {
+test("high scores cannot override a failed mandatory check; unknown evidence is not manual approval", () => {
   for (const score of [65, 66, 100]) {
     assert.equal(qualityStatus([{ ...passing[0]!, status: "fail" }], score), "rejected");
-    assert.equal(qualityStatus([{ ...passing[0]!, status: "unknown" }], score), "manual_review");
+    assert.equal(qualityStatus([{ ...passing[0]!, status: "unknown" }], score), "passed");
   }
   const data = evidence();
   data.security!.value.confirmedRug = true;

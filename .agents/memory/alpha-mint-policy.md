@@ -4,37 +4,40 @@ description: User's network, source and low-activity exclusions for community mi
 ---
 
 The user wants OpenSea-backed mint discovery for Ethereum, Robinhood Chain and
-Ink. In their words: “don't send any suspicious mint that only have 2-3 offers
-and also don't send when the trading is disabled”.
+Ink. Require at least 3 verified active OpenSea offers and active listings worth
+at least 3% of verified collection supply; prefer 5–10 offers. Require a live,
+matching OpenSea mint drop, not merely a collection listing or another site's
+mint.
 
 Mint alerts must wait a random 15–30 minutes between sends, with persistent
-24-hour collection duplicate protection. Do not display the collection contract
-or “One alert per collection/network” footer text. Wallet history must be
-verifiable, otherwise display “Insufficient wallet history”. Exclude known rugged
-and inactive projects, and skip alerts when reliable recent activity data is
-unavailable.
+24-hour collection duplicate protection. Do not display “One alert per
+collection/network” footer text, mint-start time, countdown or stage timing.
+Display the verified contract and exact offer/listing counts. Wallet history must
+be verifiable, otherwise display “Insufficient wallet history”. Exclude known
+rugged and inactive projects, and skip alerts when required OpenSea supply,
+listing, offer, activity or live mint data is unavailable.
 
-The user requires fail-closed quality filtering: no critical risk flags and all
-mandatory safety checks passed before any public
-alert. Essential missing or contradictory evidence must reject or require manual
-review, never imply safety. Prefer fewer high-confidence alerts. Never describe
-results as 100% scam-free. The owner explicitly removed the mint quality settings,
-configure and review slash menus; do not re-register them. Preserve the shared
-quality engine, stored policies and audits despite removing that command UI.
+Alerts are automatic; do not require staff approval per alert. The 0–100 quality
+score is informational with no minimum score cutoff, so a low score alone must
+not block an otherwise eligible alert. Known critical risk flags, contradictory
+identity, suspicious permissions, blocklist matches and verified market failures
+still reject. Unknown optional risk evidence earns no points and must never be
+described as safe or scam-free. The owner explicitly removed the mint quality
+settings/configure/review slash menus; do not re-register them. Preserve the
+shared quality engine, stored policies and audits despite removing that UI.
 
 Mint alerts must use the actual verified initial mint start in UTC and reject
 mints older than 48 hours (exactly 48 hours passes). Never substitute collection
 creation, first detection or a newly opened public stage; unknown starts must
 not trigger automatic alerts.
 
-**Why:** The user specified these exclusions and pacing rules to reduce spam and
-avoid low-activity, misleading or non-tradable alerts. Offer counts alone are not
-evidence a collection is safe.
+**Why:** The user specified automatic alerts with a low offer/listing threshold
+and an informational score; hard OpenSea evidence still prevents unverified
+links and fabricated marketplace statistics. Offer counts alone do not prove safety.
 
-**How to apply the quality rule:** Do not relax evidence gates just because
-current data providers cannot cover all three networks. Clearly disclose when
-that means no automatic alerts can pass. Manual review is a hold, not permission
-to bypass essential checks.
+**How to apply the quality rule:** Apply the hard OpenSea mint, exact offer/listing,
+supply, activity, age and known-risk checks before claiming a send slot. Never
+add a minimum score or staff approval gate without a new user request.
 
 **How to apply:** Preserve these exclusions when changing detection providers or
 eligibility rules. Never describe passing the offer threshold as scam screening

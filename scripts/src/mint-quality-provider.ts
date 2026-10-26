@@ -88,10 +88,7 @@ export class QualityMintProvider {
     }
     if (!alert) {
       const result: QualityResult = {
-        status: observations.includes("MARKET_PROVIDER_UNAVAILABLE: Current market data could not be verified.") ?
-          "manual_review" : "rejected", score: 0, threshold: policy.minScore,
-        label: observations.includes("MARKET_PROVIDER_UNAVAILABLE: Current market data could not be verified.") ?
-          "Manual review required" : "Rejected",
+        status: "rejected", score: 0, threshold: 0, label: "Rejected",
         reasons: observations.length ? observations : ["MARKET_ELIGIBILITY_FAILED"],
         components: [], checkedAt: Math.floor(Date.now() / 1000),
       };

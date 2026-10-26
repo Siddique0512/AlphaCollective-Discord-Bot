@@ -10,14 +10,14 @@ export class MintQualityStore {
     const result = await this.sql.query(`SELECT policy FROM alpha_mint_quality_config WHERE guild_id=$1`, [this.guildId]);
     const policy = validateQualityPolicy(result.rows[0]?.policy ?? { ...defaultQualityPolicy,
       minScore: Number(process.env.ALPHA_MINT_MIN_QUALITY_SCORE ?? defaultQualityPolicy.minScore) });
-    // Honor stricter settings, but apply the new 65 floor to legacy stored
-    // policies without rewriting existing configuration or production records.
+    // Keep the legacy field readable for compatibility, but it no longer gates
+    // eligibility. Low scores remain informative; OpenSea requirements decide.
     return { ...policy, minScore: Math.max(minimumMintQualityScore, policy.minScore) };
   }
   async configure(patch: Partial<QualityPolicy>, actorId: string) {
     if (!Object.keys(patch).length) throw new Error("Choose at least one setting to update.");
-    if (patch.minScore !== undefined && patch.minScore < minimumMintQualityScore) {
-      throw new Error("Mint quality score cannot be configured below 65.");
+    if (patch.minScore !== undefined && patch.minScore < 1) {
+      throw new Error("Legacy score settings must be between 1 and 100; this setting does not gate alerts.");
     }
     // Serialize edits in one SQL statement; policy patch merges with the latest
     // row, not a stale earlier read. Validation below plus DB checks fail closed.

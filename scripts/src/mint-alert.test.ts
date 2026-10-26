@@ -15,20 +15,49 @@ const rawEvent = { event_type: "transfer", transfer_type: "mint",
 const event: MintEvent = { chain: "ink", contract, wallet, timestamp: 950,
   slug: "example", identifier: "1" };
 const alert: MintAlert = { chain: "ink", contract, name: "Example", slug: "example",
-  timestamp: 950, wallets: [wallet], observedMints: 1, activeOffers: 4,
+  timestamp: 950, wallets: [wallet], observedMints: 1, activeOffers: 5,
+  activeListings: 5, totalSupply: 100, listingPercent: 5,
   openseaUrl: "https://opensea.io/collection/example" };
 const collection = { name: "Example", collection: "example", is_disabled: false, is_nsfw: false,
   contracts: [{ chain: "ink", address: contract }], opensea_url: alert.openseaUrl,
-  image_url: "https://example.com/logo.png", twitter_username: "example" };
-const offers = Array.from({ length: 4 }, (_, index) => ({
-  chain: "ink", status: "ACTIVE", remaining_quantity: 1,
+  image_url: "https://example.com/logo.png", twitter_username: "example", total_supply: 100 };
+function activeDrop() {
+  const now = Date.now();
+  const start = new Date(now - 3600_000).toISOString();
+  const end = new Date(now + 3600_000).toISOString();
+  return { chain: "ink", contract_address: contract, collection_slug: "example",
+    is_minting: true, opensea_url: "https://opensea.io/collection/example/mint",
+    stages: [{ uuid: "public", start_time: start, end_time: end }],
+    active_stage: { uuid: "public", start_time: start, end_time: end },
+    total_supply: "25", max_supply: "100" };
+}
+const nowSeconds = Math.floor(Date.now() / 1000);
+const validPrice = { currency: "ETH", decimals: 18, value: "1000000000000000000" };
+const offers = Array.from({ length: 5 }, (_, index) => ({
+  chain: "ink", status: "ACTIVE", remaining_quantity: 1, price_per_item: validPrice,
   order_hash: `0x${String(index + 1).repeat(64)}`,
-  protocol_data: { parameters: { startTime: "1", endTime: "9999999999" } },
+  criteria: { collection: { slug: "example" } },
+  protocol_data: { parameters: { startTime: String(nowSeconds - 60), endTime: String(nowSeconds + 3600) } },
 }));
+function activeListing(index: number, overrides: Record<string, unknown> = {}) {
+  const identifier = String(index + 1);
+  return { chain: "ink", status: "ACTIVE", remaining_quantity: 1,
+    order_hash: `0x${String(index + 101).repeat(64).slice(0, 64)}`,
+    price_per_item: validPrice,
+    asset: { contract, identifier },
+    protocol_data: { parameters: { startTime: String(nowSeconds - 60),
+      endTime: String(nowSeconds + 3600),
+      offer: [{ token: contract, identifierOrCriteria: identifier, itemType: 2,
+        startAmount: "1", endAmount: "1" }] } },
+    ...overrides };
+}
+const listings = Array.from({ length: 5 }, (_, index) => activeListing(index));
 const activeStats = { intervals: [{ interval: "one_day", sales: 12, volume: 1,
   volume_symbol: "ETH" }], total: { floor_price: 1.25, floor_price_symbol: "ETH" } };
 function providerFixture(options: {
-  collection?: unknown; offers?: unknown; stats?: unknown; drop?: unknown; fail?: number;
+  collection?: unknown; offers?: unknown; offerPages?: unknown[]; listings?: unknown;
+  offerResponse?: unknown; listingPages?: unknown[]; listingResponse?: unknown;
+  stats?: unknown; drop?: unknown; fail?: number;
   statsFail?: number; policy?: ReturnType<typeof mintActivityPolicy>;
 } = {}) {
   const calls: string[] = [];
@@ -40,14 +69,26 @@ function providerFixture(options: {
     let status = options.fail ?? 200;
     if (url.pathname === "/api/v2/events") data = { asset_events: [rawEvent] };
     else if (url.pathname === "/api/v2/chains") data = { chains: [{ chain: "ink" }] };
-    else if (url.pathname.includes("/offers/")) data = { offers: options.offers ?? offers };
+    else if (url.pathname.includes("/offers/")) {
+      const page = url.searchParams.get("next");
+      const pageIndex = page ? Number(page.replace("cursor-", "")) : 0;
+      data = options.offerResponse ?? (options.offerPages ?
+        options.offerPages[pageIndex] ?? { offers: [], next: page ?? "cursor-1" } :
+        { offers: options.offers ?? offers });
+    }
+    else if (url.pathname.includes("/listings/")) {
+      const page = url.searchParams.get("next");
+      const pageIndex = page ? Number(page.replace("cursor-", "")) : 0;
+      data = options.listingResponse ?? (options.listingPages ?
+        options.listingPages[pageIndex] ?? { listings: [], next: page ?? "cursor-1" } :
+        { listings: options.listings ?? listings });
+    }
     else if (url.pathname.endsWith("/stats")) {
       data = options.stats ?? activeStats;
       status = options.statsFail ?? status;
     }
     else if (url.pathname.includes("/drops/")) {
-      data = options.drop ?? {};
-      if (!options.drop && !options.fail) status = 404;
+      data = options.drop ?? activeDrop();
     } else data = options.collection ?? collection;
     return new Response(JSON.stringify(data), { status });
   }) as typeof fetch;
@@ -80,24 +121,85 @@ test("provider uses authenticated mint events and supported-chain endpoints", as
   assert.deepEqual(await provider.supportedNetworks(), ["ink"]);
   assert.equal((await provider.events(900, 1000)).events.length, 1);
 });
-test("four active offers qualify; unavailable mint/grade/progress are not invented", async () => {
+test("verified OpenSea mint, five offers, and five percent active listings qualify", async () => {
   const result = await providerFixture().provider.enrich([event]);
-  assert.equal(result?.activeOffers, 4);
+  assert.equal(result?.activeOffers, 5);
+  assert.equal(result?.activeListings, 5);
+  assert.equal(result?.totalSupply, 100);
+  assert.equal(result?.listingPercent, 5);
   assert.equal(result?.floor, "1.25 ETH");
-  assert.equal(result?.mintUrl, undefined);
-  assert.equal(result?.progress, undefined);
-  assert.equal(result?.tier, undefined);
+  assert.equal(result?.mintUrl, "https://opensea.io/collection/example/mint");
+  assert.equal(result?.progress, "25 / 100 (25%)");
 });
-for (const count of [0, 1, 2, 3]) test(`${count} offers never qualifies`, async () => {
-  assert.equal(await providerFixture({ offers: offers.slice(0, count) }).provider.enrich([event]), undefined);
+test("exactly three active offers qualify; fewer than three do not", async () => {
+  const exactlyThree = await providerFixture({ offers: offers.slice(0, 3) }).provider.enrich([event]);
+  assert.equal(exactlyThree?.activeOffers, 3);
+  for (const count of [0, 1, 2]) {
+    assert.equal(await providerFixture({ offers: offers.slice(0, count) }).provider.enrich([event]), undefined);
+  }
 });
-test("cancelled, duplicate, expired, empty, unknown-status and wrong-chain offers do not qualify", async () => {
+test("all offer pages are counted once and high counts are not capped at ten", async () => {
+  const ten = [...offers, ...Array.from({ length: 5 }, (_, index) => ({
+    ...offers[0], order_hash: `0x${(index + 6).toString(16).padStart(2, "0").repeat(32)}`,
+  }))];
+  const result = await providerFixture({ offerPages: [
+    { offers: ten.slice(0, 5), next: "cursor-1" },
+    { offers: [ten[4], ...ten.slice(5)], next: null },
+  ] }).provider.enrich([event]);
+  assert.equal(result?.activeOffers, 10);
+});
+test("cancelled, duplicate, expired, empty, invalid-price, unknown-status and wrong-chain offers do not count", async () => {
   for (const bad of [
     { ...offers[0], status: "CANCELLED" }, { ...offers[0], status: undefined },
     { ...offers[0], chain: "ethereum" }, { ...offers[0], remaining_quantity: 0 },
+    { ...offers[0], price_per_item: { ...validPrice, value: "0" } },
     { ...offers[0], protocol_data: { parameters: { startTime: "1", endTime: "2" } } },
-    offers[1],
-  ]) assert.equal(await providerFixture({ offers: [bad, ...offers.slice(1)] }).provider.enrich([event]), undefined);
+  ]) {
+    assert.equal(await providerFixture({ offers: [bad, offers[1], offers[2]] }).provider.enrich([event]), undefined);
+  }
+  assert.equal(await providerFixture({ offers: [offers[0], offers[0], offers[1]] }).provider.enrich([event]), undefined);
+});
+test("three percent listing threshold is inclusive, accepts greater values, and has no upper cap", async () => {
+  const atThreePercent = await providerFixture({ listings: listings.slice(0, 3) }).provider.enrich([event]);
+  assert.equal(atThreePercent?.listingPercent, 3);
+  const sevenPercent = await providerFixture({ listings: [...listings, activeListing(5), activeListing(6)] })
+    .provider.enrich([event]);
+  assert.equal(sevenPercent?.listingPercent, 7);
+  const aboveSeven = await providerFixture({
+    collection: { ...collection, total_supply: 200 },
+    listings: Array.from({ length: 20 }, (_, index) => activeListing(index)),
+  }).provider.enrich([event]);
+  assert.equal(aboveSeven?.listingPercent, 10);
+  assert.equal(await providerFixture({ listings: listings.slice(0, 2) }).provider.enrich([event]), undefined);
+});
+test("the 3 percent boundary uses exact integer arithmetic for large supplies", async () => {
+  const below = await providerFixture({ collection: { ...collection, total_supply: 10_000 },
+    listings: Array.from({ length: 299 }, (_, index) => activeListing(index)) })
+    .provider.enrich([event]);
+  assert.equal(below, undefined);
+  const exact = await providerFixture({ collection: { ...collection, total_supply: 10_000 },
+    listings: Array.from({ length: 300 }, (_, index) => activeListing(index)) })
+    .provider.enrich([event]);
+  assert.equal(exact?.listingPercent, 3);
+});
+test("active listings are counted across pages and duplicate token listings count once", async () => {
+  const result = await providerFixture({ listingPages: [
+    { listings: [listings[0], listings[1], listings[2]], next: "cursor-1" },
+    { listings: [listings[2], listings[3], listings[4]], next: null },
+  ] }).provider.enrich([event]);
+  assert.equal(result?.activeListings, 5);
+  assert.equal(result?.listingPercent, 5);
+});
+test("missing or unverifiable supply, offers, and listing data suppresses alerts without invented percentages", async () => {
+  for (const options of [
+    { collection: { ...collection, total_supply: undefined } },
+    { collection: { ...collection, total_supply: 0 } },
+    { offerResponse: {}, listings: listings.slice(0, 3) },
+    { listingResponse: {} },
+    { listingPages: [{ listings: listings, next: "cursor-1" }] },
+  ]) {
+    assert.equal(await providerFixture(options).provider.enrich([event]), undefined);
+  }
 });
 test("disabled, unverified status, NSFW and mismatched collections are suppressed", async () => {
   for (const change of [{ is_disabled: true }, { is_disabled: undefined }, { is_nsfw: true },
@@ -106,12 +208,13 @@ test("disabled, unverified status, NSFW and mismatched collections are suppresse
   }
 });
 test("verified live drop supplies the mint button, real tier and bounded progress", async () => {
-  const result = await providerFixture({ drop: { chain: "ink", contract_address: contract,
-    collection_slug: "example", is_minting: true, opensea_url: "https://opensea.io/collection/example/overview",
-    active_stage: { label: "Public" }, total_supply: "25", max_supply: "100" } }).provider.enrich([event]);
+  const initialDrop = activeDrop();
+  const live = { ...initialDrop,
+    active_stage: { ...initialDrop.active_stage, label: "Public" } };
+  const result = await providerFixture({ drop: live }).provider.enrich([event]);
   assert.equal(result?.tier, "Public");
   assert.equal(result?.progress, "25 / 100 (25%)");
-  assert.ok(result?.mintUrl);
+  assert.equal(result?.mintUrl, "https://opensea.io/collection/example/mint");
 });
 test("OpenSea enrichment attaches the full-schedule mint start with source provenance", async () => {
   const now = Date.now();
@@ -121,17 +224,32 @@ test("OpenSea enrichment attaches the full-schedule mint start with source prove
     { uuid: "presale", start_time: new Date(now - 24 * 3600_000).toISOString(),
       end_time: new Date(now - 2 * 3600_000).toISOString() },
   ];
-  const result = await providerFixture({ drop: { chain: "ink", contract_address: contract,
-    collection_slug: "example", is_minting: true, stages, active_stage: stages[0] } }).provider.enrich([event]);
+  const result = await providerFixture({ drop: { ...activeDrop(),
+    stages, active_stage: stages[0] } }).provider.enrich([event]);
   assert.equal(result?.mintStart?.startedAtUtc, stages[1]?.start_time);
   assert.equal(result?.mintStart?.source, "https://api.opensea.io/api/v2/drops/example");
   assert.equal(result?.mintStart?.chain, "ink");
   assert.equal(result?.mintStart?.contract, contract);
 });
-test("non-live drops and missing floor symbols never produce fabricated mint links or floors", async () => {
+test("drops minting elsewhere or missing OpenSea mint links never trigger alerts", async () => {
   const result = await providerFixture({ stats: { ...activeStats, total: { floor_price: 0.5 } },
     drop: { is_minting: false, opensea_url: "https://opensea.io" } }).provider.enrich([event]);
-  assert.equal(result?.mintUrl, undefined);
+  assert.equal(result, undefined);
+  assert.equal(await providerFixture({ drop: { ...activeDrop(), is_minting: false } })
+    .provider.enrich([event]), undefined);
+  assert.equal(await providerFixture({ drop: { ...activeDrop(), opensea_url: "https://project.example/mint" } })
+    .provider.enrich([event]), undefined);
+  assert.equal(await providerFixture({ drop: { ...activeDrop(),
+    opensea_url: "https://opensea.io/collection/other/mint" } })
+    .provider.enrich([event]), undefined);
+  assert.equal(await providerFixture({ drop: { ...activeDrop(),
+    opensea_url: "https://opensea.io/account/example" } })
+    .provider.enrich([event]), undefined);
+});
+test("missing floor symbol is omitted without blocking otherwise verified OpenSea data", async () => {
+  const result = await providerFixture({
+    stats: { ...activeStats, total: { floor_price: 0.5 } },
+  }).provider.enrich([event]);
   assert.equal(result?.floor, undefined);
 });
 test("provider errors disclose only status, not API keys or remote error bodies", async () => {
@@ -160,10 +278,16 @@ test("all available destinations produce link buttons without interaction callba
     button.style === 5 && !button.custom_id));
 });
 
-test("contract field and lifetime footer are removed; wallets link to explorers with honest history fallback", () => {
+test("contract and verified listing data display; footer has no timestamp; wallet history stays honest", () => {
   const embed = JSON.parse(JSON.stringify(buildMintAlert(alert).embeds?.[0]));
-  assert.ok(!JSON.stringify(embed).includes(contract));
+  assert.ok(JSON.stringify(embed).includes(contract));
+  assert.ok(embed.fields.some((value: { name: string; value: string }) =>
+    value.name === "Verified active listings" && value.value.includes("5 / 100 NFTs (5%)")));
+  assert.ok(embed.fields.some((value: { name: string; value: string }) =>
+    value.name === "OpenSea offers" && value.value.includes("5 distinct active offers")));
   assert.equal(embed.footer.text, "AlphaCollective · OpenSea data");
+  assert.equal(embed.timestamp, undefined);
+  assert.ok(!embed.fields.some((value: { name: string }) => value.name.includes("Mint stage")));
   const field = embed.fields.find((value: { name: string }) => value.name === "Wallet address");
   assert.ok(field.value.includes(`https://explorer.inkonchain.com/address/${wallet}`));
   assert.ok(field.value.includes("Insufficient wallet history"));
@@ -207,7 +331,7 @@ test("activity thresholds are configurable and malformed thresholds never silent
   const policy = mintActivityPolicy({ ALPHA_MINT_MIN_SALES: "10",
     ALPHA_MINT_MIN_ACTIVE_OFFERS: "5", ALPHA_MINT_ACTIVITY_WINDOW: "one_hour",
     ALPHA_MINT_MIN_VOLUME_JSON: '{"ETH":2}', ALPHA_MINT_BLOCKED_COLLECTIONS: "example,ink:0xdead" });
-  assert.equal(policy.minOffers, 5);
+  assert.equal(policy.minOffers, 3);
   assert.equal(policy.minSales, 10);
   assert.equal(policy.window, "one_hour");
   assert.equal(policy.minVolume.ETH, 2);
@@ -217,7 +341,7 @@ test("activity thresholds are configurable and malformed thresholds never silent
     (async () => { throw new Error("blocked collection must not be requested"); }) as typeof fetch, policy);
   assert.equal(await blocked.enrich([event]), undefined);
   for (const env of [
-    { ALPHA_MINT_MIN_SALES: "0" }, { ALPHA_MINT_MIN_ACTIVE_OFFERS: "3" },
+    { ALPHA_MINT_MIN_SALES: "0" },
     { ALPHA_MINT_MIN_VOLUME_JSON: '{"ETH":0}' }, { ALPHA_MINT_MIN_VOLUME_JSON: "bad" },
     { ALPHA_MINT_MIN_VOLUME_JSON: '{}' }, { ALPHA_MINT_ACTIVITY_WINDOW: "seven_day" },
   ]) assert.throws(() => mintActivityPolicy(env));
@@ -230,7 +354,9 @@ test("custom time windows and volume thresholds are applied by the provider, inc
   assert.deepEqual(qualified?.activity, { window: "one_hour", sales: 8, volume: 100, symbol: "USDG" });
   assert.equal(await providerFixture({ policy, stats: activeStats }).provider.enrich([event]), undefined);
   const moreOffers = mintActivityPolicy({ ALPHA_MINT_MIN_ACTIVE_OFFERS: "5" });
-  assert.equal(await providerFixture({ policy: moreOffers }).provider.enrich([event]), undefined);
+  assert.equal(moreOffers.minOffers, 3);
+  assert.equal((await providerFixture({ policy: moreOffers, offers: offers.slice(0, 3) })
+    .provider.enrich([event]))?.activeOffers, 3);
   assert.equal(await providerFixture({ policy: mintActivityPolicy({
     ALPHA_MINT_BLOCKED_COLLECTIONS: `ink:${contract}`,
   }) }).provider.enrich([event]), undefined);

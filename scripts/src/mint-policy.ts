@@ -9,7 +9,9 @@ export interface MintActivityPolicy {
 export function mintActivityPolicy(env: NodeJS.ProcessEnv = process.env): MintActivityPolicy {
   const window = env.ALPHA_MINT_ACTIVITY_WINDOW ?? "one_day";
   const minSales = Number(env.ALPHA_MINT_MIN_SALES ?? 5);
-  const minOffers = Number(env.ALPHA_MINT_MIN_ACTIVE_OFFERS ?? 4);
+  // A valid OpenSea offer minimum is fixed at three. The legacy
+  // ALPHA_MINT_MIN_ACTIVE_OFFERS variable no longer raises this eligibility floor.
+  const minOffers = 3;
   let minVolume: unknown;
   try {
     minVolume = JSON.parse(env.ALPHA_MINT_MIN_VOLUME_JSON ??
@@ -17,7 +19,6 @@ export function mintActivityPolicy(env: NodeJS.ProcessEnv = process.env): MintAc
   } catch { throw new Error("Invalid mint volume threshold configuration."); }
   if (!["one_hour", "one_day"].includes(window) ||
       !Number.isSafeInteger(minSales) || minSales < 1 ||
-      !Number.isSafeInteger(minOffers) || minOffers < 4 ||
       !minVolume || typeof minVolume !== "object" || Array.isArray(minVolume) ||
       !Object.keys(minVolume).length ||
       Object.entries(minVolume).some(([symbol, value]) =>
