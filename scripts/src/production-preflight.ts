@@ -12,6 +12,8 @@ export const economyTables = [
   "alpha_raid_submission_events",
 ] as const;
 
+export const criticalFeatureTables = ["alpha_auction_announcements"] as const;
+
 interface InspectionPool {
   connect(): Promise<{
     query(sql: string, params?: string[]): Promise<{ rows: Record<string, unknown>[] }>;
@@ -33,6 +35,11 @@ export async function inspectProductionDatabase(database: InspectionPool, guildI
       if (!Number.isSafeInteger(counts[table]) || counts[table]! < 0) {
         throw new Error("Could not inspect an economy table.");
       }
+    }
+    for (const table of criticalFeatureTables) {
+      // Auction settlement writes its announcement outbox in the same transaction
+      // as the financial settlement, so absence must stop startup before bids are processed.
+      await connection.query(`SELECT 1 FROM public.${table} LIMIT 0`);
     }
     const result = await connection.query(
       "SELECT count(*)::text AS count FROM public.alpha_balances WHERE guild_id = $1",

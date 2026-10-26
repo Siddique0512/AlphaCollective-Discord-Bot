@@ -99,14 +99,17 @@ test("raid entries command and legacy button deny unauthorized users before read
     user: { id: "unauthorized-member" },
     memberPermissions: permissions,
     options: {
-      getSubcommand: () => "entries",
+      getSubcommand: () => requestedSubcommand,
       getInteger: () => { throw new Error("unauthorized path must not query the raid"); },
     },
     async reply(payload: Record<string, unknown>) { replies.push(payload); },
   };
+  let requestedSubcommand = "entries";
+  await handleRaidCommand(command as never, guildId, logger);
+  requestedSubcommand = "submissions";
   await handleRaidCommand(command as never, guildId, logger);
 
-  assert.equal(replies.length, 3);
+  assert.equal(replies.length, 4);
   assert.ok(replies.every((reply) => reply.flags === MessageFlags.Ephemeral));
   assert.ok(replies.every((reply) => !("embeds" in reply)));
 });

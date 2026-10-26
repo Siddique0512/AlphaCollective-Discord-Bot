@@ -264,9 +264,10 @@ export async function handleRaidCommand(
     "edit",
     "end",
     "entries",
+    "submissions",
   ]);
   if (
-    subcommand === "entries" &&
+    (subcommand === "entries" || subcommand === "submissions") &&
     !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
@@ -397,7 +398,7 @@ export async function handleRaidCommand(
       return;
     }
 
-    if (subcommand === "entries") {
+    if (subcommand === "entries" || subcommand === "submissions") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raidId = interaction.options.getInteger("raid_id", true);
       const raid = await getRaid(guildId, raidId);

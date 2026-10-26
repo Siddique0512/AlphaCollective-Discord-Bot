@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { economyTables, inspectProductionDatabase } from "./production-preflight";
+import {
+  criticalFeatureTables,
+  economyTables,
+  inspectProductionDatabase,
+} from "./production-preflight";
 
-function fixture({ accounts = "573", missingTable = false } = {}) {
+function fixture({ accounts = "573", missingTable = false }:
+  { accounts?: string; missingTable?: boolean | string } = {}) {
   const queries: string[] = [];
   let released = false;
   return {
@@ -12,7 +17,8 @@ function fixture({ accounts = "573", missingTable = false } = {}) {
       return {
         async query(sql: string, params?: string[]) {
           queries.push(sql);
-          if (missingTable && sql.includes("public.alpha_auctions")) {
+          if ((missingTable === true && sql.includes("public.alpha_auctions")) ||
+              (typeof missingTable === "string" && sql.includes(`public.${missingTable}`))) {
             throw new Error("missing relation");
           }
           if (params) assert.deepEqual(params, ["test-server"]);
@@ -29,6 +35,9 @@ test("production database inspection is read-only and covers the whole economy",
   const result = await inspectProductionDatabase(database, "test-server");
   assert.equal(result.serverAccounts, 573);
   assert.deepEqual(Object.keys(result.counts), [...economyTables]);
+  assert.ok(database.queries.includes(
+    `SELECT 1 FROM public.${criticalFeatureTables[0]} LIMIT 0`,
+  ));
   assert.equal(database.queries[0], "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   assert.equal(database.queries.at(-1), "COMMIT");
   assert.ok(database.queries.every((sql) => /^(BEGIN|SELECT|COMMIT)/.test(sql)));
@@ -43,7 +52,15 @@ test("an empty production economy fails closed before gateway startup", async ()
 });
 
 test("missing economy tables abort inspection rather than create or seed data", async () => {
-  const database = fixture({ missingTable: true });
+  const database = fixture({ missingTable: "alpha_auctions" });
+  await assert.rejects(inspectProductionDatabase(database, "test-server"), /missing relation/);
+  assert.equal(database.queries.at(-1), "ROLLBACK");
+  assert.equal(database.released, true);
+  assert.ok(database.queries.every((sql) => /^(BEGIN|SELECT|ROLLBACK)/.test(sql)));
+});
+
+test("missing auction outbox table aborts the read-only startup check", async () => {
+  const database = fixture({ missingTable: "alpha_auction_announcements" });
   await assert.rejects(inspectProductionDatabase(database, "test-server"), /missing relation/);
   assert.equal(database.queries.at(-1), "ROLLBACK");
   assert.equal(database.released, true);

@@ -63,7 +63,7 @@ test("X post links are constrained to direct HTTPS X status URLs", () => {
 test("raid slash command keeps creation and management, removing the retired review commands", () => {
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
-  assert.deepEqual(subcommands, ["create", "edit", "end", "entries"]);
+  assert.deepEqual(subcommands, ["create", "edit", "end", "entries", "submissions"]);
   const subcommandsWithOptions = command.options as unknown as Array<{
     name: string;
     options?: Array<{ name: string }>;

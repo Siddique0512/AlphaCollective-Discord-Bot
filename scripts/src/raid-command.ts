@@ -136,5 +136,17 @@ export function raidCommand() {
             .setRequired(true),
         ),
     )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName("submissions")
+        .setDescription("Privately review submissions for a raid (staff only)")
+        .addIntegerOption((option) =>
+          option
+            .setName("raid_id")
+            .setDescription("Raid ID to review")
+            .setMinValue(1)
+            .setRequired(true),
+        ),
+    )
     .toJSON();
 }

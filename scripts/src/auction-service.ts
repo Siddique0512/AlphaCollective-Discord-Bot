@@ -419,6 +419,9 @@ export async function cancelAuctionBid(
     if (auction.status !== "active") {
       throw new AuctionError("Bids can only be cancelled while the auction is active.");
     }
+    if (auction.endsAt.getTime() <= Date.now()) {
+      throw new AuctionError("This auction has reached its end time; bids can no longer be cancelled.");
+    }
 
     const [bid] = await tx
       .select(auctionBidCoreColumns)
