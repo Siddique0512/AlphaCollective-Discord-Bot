@@ -12,7 +12,12 @@ import {
 import { createAuction, placeAuctionBid, cancelAuctionBid, settleAuction } from "./auction-service";
 import { approveRaidSubmission, createRaid, editRaid, endExpiredRaids, getRaid, listRaidEntries, submitRaidProof, type RaidTask } from "./raid-service";
 import { adjustAlphaBalance, handleOwnerBalanceCommand, maxAlphaBalance } from "./owner-balance-commands";
-import { handleRaidDecisionButton, handleRaidRejectModal } from "./raid-discord";
+import {
+  handleRaidCommand,
+  handleRaidDecisionButton,
+  handleRaidEntriesButton,
+  handleRaidRejectModal,
+} from "./raid-discord";
 import { buildActiveRaidsMessage, raidButtonPrefix } from "./raid-view";
 import { serializeBotError } from "./bot-logging";
 
@@ -61,11 +66,76 @@ test("raid expiry is idempotent, scoped, persistent, and disables proof buttons"
     assert.match(view, /ENDED/);
     const row = buildActiveRaidsMessage(ended).components[0]?.toJSON();
     assert.equal(row?.components[0]?.disabled, true);
-    assert.equal(row?.components[1]?.disabled, undefined);
+    assert.equal(row?.components.length, 1);
     await assert.rejects(submitRaidProof({
       guildId, raidId: due.id, userId: "member",
       proofUrl: "https://x.com/member/status/222222222",
     }), /ended|accepting|expired|closed/i);
+  });
+});
+
+test("raid entries command and legacy button deny unauthorized users before reading proof data", async () => {
+  const guildId = `raid-private-${randomUUID()}`;
+  const logger = pino({ enabled: false });
+  const replies: Array<Record<string, unknown>> = [];
+  const permissions = new PermissionsBitField(PermissionFlagsBits.ViewChannel);
+  const button = {
+    guildId,
+    user: { id: "unauthorized-member" },
+    memberPermissions: permissions,
+    customId: "",
+    async reply(payload: Record<string, unknown>) { replies.push(payload); },
+  };
+  for (const customId of [
+    `${raidButtonPrefix}:entries:1:0`,
+    `${raidButtonPrefix}:entries-page:1:0`,
+  ]) {
+    button.customId = customId;
+    await handleRaidEntriesButton(button as never, guildId, logger);
+  }
+
+  const command = {
+    guildId,
+    user: { id: "unauthorized-member" },
+    memberPermissions: permissions,
+    options: {
+      getSubcommand: () => "entries",
+      getInteger: () => { throw new Error("unauthorized path must not query the raid"); },
+    },
+    async reply(payload: Record<string, unknown>) { replies.push(payload); },
+  };
+  await handleRaidCommand(command as never, guildId, logger);
+
+  assert.equal(replies.length, 3);
+  assert.ok(replies.every((reply) => reply.flags === MessageFlags.Ephemeral));
+  assert.ok(replies.every((reply) => !("embeds" in reply)));
+});
+
+test("authorized moderation staff can review a raid privately through /raid entries", async () => {
+  await fixture(async (guildId) => {
+    const raid = await createRaid(raidInput(guildId));
+    await submitRaidProof({
+      guildId,
+      raidId: raid.id,
+      userId: "reviewed-member",
+      proofUrl: "https://x.com/reviewer/status/987654321",
+    });
+    const replies: Array<Record<string, unknown>> = [];
+    const command = {
+      guildId,
+      user: { id: "moderator" },
+      memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
+      options: {
+        getSubcommand: () => "entries",
+        getInteger: () => raid.id,
+      },
+      async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
+      async editReply(payload: Record<string, unknown>) { replies.push(payload); },
+    };
+    await handleRaidCommand(command as never, guildId, pino({ enabled: false }));
+    assert.equal(replies[0]?.flags, MessageFlags.Ephemeral);
+    assert.match(JSON.stringify(replies[1]), /reviewed-member/);
+    assert.match(JSON.stringify(replies[1]), /987654321/);
   });
 });
 
@@ -184,6 +254,7 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
       return {
         guildId, customId: `${raidButtonPrefix}:${action}:${raid.id}:${submissionId}:0`,
         user: { id: "staff" },
+        message: { flags: { has: () => true } },
         memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
         get deferred() { return deferred; }, replied: false,
         deferUpdate: async () => { deferred = true; acknowledgments++; },

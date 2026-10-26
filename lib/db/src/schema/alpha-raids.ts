@@ -83,6 +83,10 @@ export const alphaRaidSubmissionsTable = pgTable(
       table.status,
       table.submittedAt,
     ),
+    index("alpha_raid_submissions_guild_submitted_idx").on(
+      table.guildId,
+      table.submittedAt,
+    ),
     check(
       "alpha_raid_submissions_valid_status",
       sql`${table.status} IN ('pending', 'approved', 'rejected', 'reward_paid')`,

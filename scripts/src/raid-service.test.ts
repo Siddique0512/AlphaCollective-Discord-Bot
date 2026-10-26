@@ -63,7 +63,7 @@ test("X post links are constrained to direct HTTPS X status URLs", () => {
 test("raid slash command keeps creation and management, removing the retired review commands", () => {
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
-  assert.deepEqual(subcommands, ["create", "edit", "end"]);
+  assert.deepEqual(subcommands, ["create", "edit", "end", "entries"]);
   const subcommandsWithOptions = command.options as unknown as Array<{
     name: string;
     options?: Array<{ name: string }>;
@@ -237,6 +237,7 @@ test("raid proof remains pending until staff approval; rewards are minted once w
       proofUrl: "https://twitter.com/member-a/status/111111111?s=20",
     });
     assert.equal(proofA.status, "pending");
+    const originalParticipationTime = proofA.submittedAt.getTime();
     assert.equal(proofA.proofUrl, "https://twitter.com/member-a/status/111111111");
     await assert.rejects(
       submitRaidProof({
@@ -246,6 +247,11 @@ test("raid proof remains pending until staff approval; rewards are minted once w
         proofUrl: "https://x.com/member-a/status/111111111",
       }),
       /already submitted/,
+    );
+    assert.equal(
+      (await listRaidEntries(guildId, raid.id, 0)).entries[0]?.submittedAt.getTime(),
+      originalParticipationTime,
+      "a resubmission attempt must not replace the original participation timestamp",
     );
     await assert.rejects(
       submitRaidProof({
@@ -475,14 +481,8 @@ test("each raid has isolated entries and entry views paginate without crossing r
           ),
       ),
       [
-        [
-          `alpha-raid:verify:${raidOne.id}`,
-          `alpha-raid:entries:${raidOne.id}:0`,
-        ],
-        [
-          `alpha-raid:verify:${raidTwo.id}`,
-          `alpha-raid:entries:${raidTwo.id}:0`,
-        ],
+        [`alpha-raid:verify:${raidOne.id}`],
+        [`alpha-raid:verify:${raidTwo.id}`],
       ],
     );
     const pageView = buildRaidEntriesMessage(raidOne, raidOnePageOne);

@@ -69,11 +69,6 @@ export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
         .setDisabled(
           raid.status !== "active" || raid.endsAt.getTime() <= Date.now(),
         ),
-      new ButtonBuilder()
-        .setCustomId(`${raidButtonPrefix}:entries:${raid.id}:0`)
-        .setLabel("View Entries")
-        .setEmoji("👥")
-        .setStyle(ButtonStyle.Secondary),
     ),
   );
   return {
@@ -169,7 +164,11 @@ export function buildRaidEntriesMessage(
       ),
     );
   }
-  return { embeds: [embed], components };
+  return {
+    embeds: [embed],
+    components,
+    allowedMentions: { users: [] },
+  };
 }
 
 export function buildProofPrompt(raid: AlphaRaid) {

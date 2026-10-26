@@ -160,6 +160,15 @@ function hasModerationPermission(
   return hasRaidModerationPermissions(interaction.memberPermissions);
 }
 
+function isEphemeralButtonSource(interaction: ButtonInteraction) {
+  return interaction.message.flags.has(MessageFlags.Ephemeral);
+}
+
+function isEphemeralModalSource(interaction: ModalSubmitInteraction) {
+  return interaction.isFromMessage() &&
+    interaction.message.flags.has(MessageFlags.Ephemeral);
+}
+
 export function hasRaidModerationPermissions(
   permissions: Readonly<PermissionsBitField> | null,
 ) {
@@ -254,8 +263,23 @@ export async function handleRaidCommand(
     "create",
     "edit",
     "end",
+    "entries",
   ]);
-  if (staffActions.has(subcommand) && !isStaff(interaction)) {
+  if (
+    subcommand === "entries" &&
+    !hasRaidModerationPermissions(interaction.memberPermissions)
+  ) {
+    await interaction.reply({
+      content: "Only staff with Discord moderation permissions can view raid entries.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (
+    staffActions.has(subcommand) &&
+    subcommand !== "entries" &&
+    !isStaff(interaction)
+  ) {
     await interaction.reply({
       content: "This raid command is restricted to staff with Manage Server.",
       flags: MessageFlags.Ephemeral,
@@ -373,6 +397,16 @@ export async function handleRaidCommand(
       return;
     }
 
+    if (subcommand === "entries") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const raidId = interaction.options.getInteger("raid_id", true);
+      const raid = await getRaid(guildId, raidId);
+      if (!raid) throw new RaidError("Raid was not found.");
+      const entries = await listRaidEntries(guildId, raidId, 0);
+      await interaction.editReply(buildRaidEntriesMessage(raid, entries));
+      return;
+    }
+
   } catch (error) {
     await respondError(interaction, error, logger);
   }
@@ -420,9 +454,6 @@ export async function handleRaidEntriesButton(
     return;
   }
   try {
-    const isPage = interaction.customId.startsWith(
-      `${raidButtonPrefix}:entries-page:`,
-    );
     const canViewProofs = hasModerationPermission(interaction);
     if (!canViewProofs) {
       await interaction.reply({
@@ -433,7 +464,12 @@ export async function handleRaidEntriesButton(
       return;
     }
     const { raidId, page } = raidEntriesPageFromCustomId(interaction.customId);
-    if (isPage) await interaction.deferUpdate();
+    const isPrivatePage =
+      interaction.customId.startsWith(`${raidButtonPrefix}:entries-page:`) &&
+      isEphemeralButtonSource(interaction);
+    // Legacy public raid messages may still contain the old button. Never
+    // edit one with proof data; answer privately instead.
+    if (isPrivatePage) await interaction.deferUpdate();
     else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const raid = await getRaid(guildId, raidId);
     if (!raid) throw new RaidError("Raid was not found.");
@@ -489,7 +525,14 @@ export async function handleRaidDecisionButton(
       return;
     }
 
-    await interaction.deferUpdate();
+    const privateSource = isEphemeralButtonSource(interaction);
+    if (privateSource) {
+      await interaction.deferUpdate();
+    } else {
+      // Old raid posts may still have the retired public entries button.
+      // Never edit one with proof data; answer privately instead.
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    }
     let payment: Awaited<ReturnType<typeof approveRaidSubmission>>;
     try {
       payment = await approveRaidSubmission(
@@ -558,7 +601,7 @@ export async function handleRaidDecisionButton(
 
     try {
       const raid = await getRaid(guildId, decision.raidId);
-      if (raid) {
+      if (raid && privateSource) {
         const entries = await listRaidEntries(
           guildId,
           decision.raidId,
@@ -578,14 +621,23 @@ export async function handleRaidDecisionButton(
       decision.raidId,
       logger,
     );
-    await interaction.followUp({
-      content: `Approved Raid #${decision.raidId}; paid **${payment.amount.toLocaleString()} Alpha$** to <@${payment.submission.userId}>. ${
+    const resultMessage =
+      `Approved Raid #${decision.raidId}; paid **${payment.amount.toLocaleString()} Alpha$** to <@${payment.submission.userId}>. ${
         dmDelivered
           ? "A confirmation DM was sent."
           : "The reward was paid, but the member's DM is blocked or unavailable."
-      } ${roleStatus}`,
-      flags: MessageFlags.Ephemeral,
-    });
+      } ${roleStatus}`;
+    if (privateSource) {
+      await interaction.followUp({
+        content: resultMessage,
+        flags: MessageFlags.Ephemeral,
+      });
+    } else {
+      await interaction.editReply({
+        content: resultMessage,
+        allowedMentions: { users: [] },
+      });
+    }
   } catch (error) {
     await respondError(interaction, error, logger);
   }
@@ -610,8 +662,8 @@ export async function handleRaidRejectModal(
     });
     return;
   }
-  const fromEntriesMessage = interaction.isFromMessage();
-  if (fromEntriesMessage) await interaction.deferUpdate();
+  const privateSource = isEphemeralModalSource(interaction);
+  if (privateSource) await interaction.deferUpdate();
   else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const decision = raidDecisionFromCustomId(interaction.customId);
@@ -626,7 +678,7 @@ export async function handleRaidRejectModal(
       reason,
       decision.raidId,
     );
-    if (interaction.isFromMessage()) {
+    if (privateSource) {
       try {
         const raid = await getRaid(guildId, decision.raidId);
         if (raid) {
@@ -666,7 +718,7 @@ export async function handleRaidRejectModal(
           ? "A rejection DM was sent."
           : "The decision was saved, but the member's DM is blocked or unavailable."
       }`;
-    if (interaction.replied) {
+    if (privateSource) {
       await interaction.followUp({ content: resultMessage, flags: MessageFlags.Ephemeral });
     } else {
       await interaction.editReply(resultMessage);

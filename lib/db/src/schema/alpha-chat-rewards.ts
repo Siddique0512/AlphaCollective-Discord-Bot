@@ -1,5 +1,13 @@
 import { sql } from "drizzle-orm";
-import { check, integer, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  check,
+  index,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+} from "drizzle-orm/pg-core";
 
 // Only unspent progress is stored here; separate channels never share progress.
 export const alphaChatRewardProgressTable = pgTable("alpha_chat_reward_progress", {
@@ -30,5 +38,9 @@ export const alphaChatRewardMessagesTable = pgTable("alpha_chat_reward_messages"
     columns: [table.guildId, table.messageId],
     name: "alpha_chat_reward_messages_pkey",
   }),
+  index("alpha_chat_reward_messages_guild_created_idx").on(
+    table.guildId,
+    table.createdAt,
+  ),
   check("alpha_chat_message_reward_nonnegative", sql`${table.reward} >= 0`),
 ]);

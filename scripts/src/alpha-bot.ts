@@ -59,6 +59,12 @@ import { inspectProductionDatabase } from "./production-preflight";
 import { startMintAlerts } from "./mint-worker";
 import { syncRetiredCommands } from "./command-retirement";
 import { chatRewardIntents, startChatRewards } from "./chat-reward-listener";
+import {
+  handleRaidsLeaderboardButton,
+  handleRaidsLeaderboardCommand,
+  raidsLeaderboardButtonPrefix,
+  registerRaidsLeaderboardCommand,
+} from "./raids-leaderboard";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -503,6 +509,16 @@ async function main() {
 
     if (
       interaction.isButton() &&
+      interaction.customId.startsWith(`${raidsLeaderboardButtonPrefix}:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleRaidsLeaderboardButton(interaction, guildId),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
       interaction.customId.startsWith(`${raidButtonPrefix}:verify:`)
     ) {
       dispatchInteraction(interaction, () =>
@@ -615,6 +631,9 @@ async function main() {
                   await leaderboardMessage(commandInteraction.user.id, 0),
                 );
               }
+            : interaction.commandName === "raids"
+              ? (commandInteraction: ChatInputCommandInteraction) =>
+                  handleRaidsLeaderboardCommand(commandInteraction, guildId)
             : interaction.commandName === "embedtitle"
               ? handleEmbedTitleCommand
               : interaction.commandName === "addbalance" ||
@@ -687,6 +706,15 @@ async function main() {
   logger.info({ guildId }, "Registered the /auction command.");
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
+  try {
+    await registerRaidsLeaderboardCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /raids leaderboard command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not safely register /raids leaderboard; existing /raids command definitions were preserved.",
+    );
+  }
   try {
     await syncRetiredCommands(new REST({ version: "10" }).setToken(token), clientId, guildId, true);
   } catch {
