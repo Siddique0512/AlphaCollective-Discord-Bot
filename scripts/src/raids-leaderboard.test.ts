@@ -81,8 +81,11 @@ test("leaderboard pages preserve all columns, mentions, top-100 cap, and Discord
   const firstEmbed = first.embeds[0]!.toJSON();
   assert.match(firstEmbed.title ?? "", /Top|Leaderboard|Raid/i);
   assert.match(firstEmbed.description ?? "", /Reporting window \(UTC, start inclusive · end exclusive\)/);
-  assert.match(firstEmbed.description ?? "", /Rank · Discord Mention · Participated · Approved · Rejected · Alpha\$ earned/);
-  assert.match(firstEmbed.description ?? "", /<@member-1>/);
+  assert.match(firstEmbed.description ?? "", /`2026-07-26` → `2026-10-26`/);
+  assert.match(firstEmbed.description ?? "", /\*\*Generated \(UTC\):\*\* 2026-10-26/);
+  assert.doesNotMatch(firstEmbed.description ?? "", /Rank · Discord Mention · Participated · Approved · Rejected · Alpha\$ earned/);
+  assert.match(firstEmbed.description ?? "", /`1\.` <@member-1> · 100 · 20 · 3 · 0 Alpha\$/);
+  assert.doesNotMatch(firstEmbed.description ?? "", /\d{4}-\d{2}-\d{2}T|<t:\d+:/);
   assert.ok(firstEmbed.description!.length <= 4096);
   assert.equal(first.components.length, 1);
   assert.equal(first.components[0]!.toJSON().components.length, 2);

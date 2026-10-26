@@ -197,6 +197,10 @@ function pageButtons(ownerId: string, page: number, pageCount: number) {
   );
 }
 
+function formatUtcDate(date: Date) {
+  return date.toISOString().slice(0, 10);
+}
+
 export function buildRaidsLeaderboardMessage(
   ownerId: string,
   entries: RaidsLeaderboardEntry[],
@@ -213,10 +217,9 @@ export function buildRaidsLeaderboardMessage(
     .setDescription(
       [
         `**Reporting window (UTC, start inclusive · end exclusive):**`,
-        `\`${window.start.toISOString()}\` → \`${window.end.toISOString()}\``,
-        `**Generated:** <t:${Math.floor(window.end.getTime() / 1000)}:f>`,
+        `\`${formatUtcDate(window.start)}\` → \`${formatUtcDate(window.end)}\``,
+        `**Generated (UTC):** ${formatUtcDate(window.end)}`,
         "",
-        "`Rank · Discord Mention · Participated · Approved · Rejected · Alpha$ earned`",
         ...(topEntries.length
           ? topEntries
               .slice(firstIndex, firstIndex + pageSize)
