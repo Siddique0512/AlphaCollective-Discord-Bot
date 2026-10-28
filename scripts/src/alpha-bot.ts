@@ -61,6 +61,12 @@ import { syncRetiredCommands } from "./command-retirement";
 import { chatRewardIntents, startChatRewards } from "./chat-reward-listener";
 import { startTesseraDailyMints } from "./tessera-daily-mints";
 import {
+  createTesseraMintStore,
+  handleMintsAutocomplete,
+  handleMintsEditCommand,
+  registerMintsCommand,
+} from "./tessera-mints-command";
+import {
   handleRaidsLeaderboardButton,
   handleRaidsLeaderboardCommand,
   raidsLeaderboardButtonPrefix,
@@ -499,6 +505,26 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
+    if (interaction.isAutocomplete() && interaction.commandName === "mints") {
+      dispatchInteraction(interaction, () =>
+        handleMintsAutocomplete(interaction, guildId, createTesseraMintStore(pool)),
+      );
+      return;
+    }
+
+    if (interaction.isChatInputCommand() && interaction.commandName === "mints") {
+      dispatchInteraction(interaction, () =>
+        handleMintsEditCommand(
+          interaction,
+          client,
+          guildId,
+          createTesseraMintStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
     if (
       interaction.isChatInputCommand() &&
       interaction.commandName === "raid"
@@ -713,6 +739,12 @@ async function main() {
   logger.info({ guildId }, "Registered the /auction command.");
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
+  try {
+    await registerMintsCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /mints edit command.");
+  } catch (error) {
+    logger.error({ err: error, guildId }, "Could not register the /mints command.");
+  }
   try {
     await registerRaidsLeaderboardCommand(token, clientId, guildId);
     logger.info({ guildId }, "Registered the /raids leaderboard command.");

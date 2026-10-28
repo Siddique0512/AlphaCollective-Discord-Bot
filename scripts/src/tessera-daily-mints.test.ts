@@ -1,15 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AlphaTesseraMintProject } from "@workspace/db";
+import { PermissionFlagsBits, type ChatInputCommandInteraction } from "discord.js";
+import type { AlphaTesseraMintOverrides, AlphaTesseraMintProject } from "@workspace/db";
+import type { Logger } from "pino";
 import {
+  buildTesseraMintAnnouncement,
   buildTesseraDailyMessages,
   hashTesseraDailyMessages,
   TesseraDailyMintTracker,
   tesseraDailyMintConfig,
+  type TesseraMintRecord,
   type TesseraDailyMintStore,
   type TesseraDailyPostState,
   type TesseraSourceRecord,
 } from "./tessera-daily-mints";
+import {
+  handleMintsEditCommand,
+  handleMintsAutocomplete,
+  mintsCommand,
+  parseMintEditUpdates,
+} from "./tessera-mints-command";
 import {
   extractTesseraDate,
   mergeTesseraProjects,
@@ -75,6 +85,10 @@ function projectMessage(
 class MemoryStore implements TesseraDailyMintStore {
   readonly sources = new Map<string, TesseraSourceRecord & { updatedAt: Date }>();
   readonly posts = new Map<string, TesseraDailyPostState>();
+  readonly mints = new Map<number, TesseraMintRecord>();
+  private nextMintId = 1;
+  getMintCalls = 0;
+  searchMintCalls = 0;
 
   async checkStorage() {}
 
@@ -131,6 +145,13 @@ class MemoryStore implements TesseraDailyMintStore {
       }));
   }
 
+  async listSourceDates(requestedGuildId: string) {
+    return [...new Set([...this.sources.values()]
+      .filter((source) => source.guildId === requestedGuildId)
+      .map((source) => source.launchDate))]
+      .sort();
+  }
+
   async getPost(requestedGuildId: string, requestedDate: string) {
     const state = this.posts.get(`${requestedGuildId}:${requestedDate}`);
     return state ? { ...state, messageIds: [...state.messageIds] } : undefined;
@@ -141,6 +162,91 @@ class MemoryStore implements TesseraDailyMintStore {
       ...state,
       messageIds: [...state.messageIds],
     });
+  }
+
+  async syncMints(requestedGuildId: string, sourceDate: string, projects: AlphaTesseraMintProject[]) {
+    const keys = new Set<string>();
+    for (const project of projects) {
+      const sourceKey = `${sourceDate}:${project.name.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ")}`;
+      keys.add(sourceKey);
+      const existing = [...this.mints.values()].find((mint) =>
+        mint.guildId === requestedGuildId && mint.sourceKey === sourceKey);
+      if (existing) {
+        const mergedProject = { ...project };
+        for (const key of ["name", "mintTime", "supply", "price", "chain", "twitterUrl", "mintUrl"] as const) {
+          if (!Object.hasOwn(existing.manualOverrides, key)) continue;
+          const value = existing.manualOverrides[key];
+          if (value == null) delete mergedProject[key];
+          else mergedProject[key] = value;
+        }
+        existing.sourceProject = project;
+        existing.project = mergedProject;
+        existing.sourceDate = sourceDate;
+        existing.launchDate = existing.manualOverrides.launchDate ?? sourceDate;
+        existing.active = true;
+      } else {
+        const mintId = this.nextMintId++;
+        this.mints.set(mintId, {
+          mintId,
+          guildId: requestedGuildId,
+          sourceDate,
+          sourceKey,
+          launchDate: sourceDate,
+          sourceProject: project,
+          manualOverrides: {},
+          project,
+          active: true,
+        });
+      }
+    }
+    for (const mint of this.mints.values()) {
+      if (mint.guildId === requestedGuildId && mint.sourceDate === sourceDate && !keys.has(mint.sourceKey)) {
+        mint.active = false;
+      }
+    }
+  }
+
+  async listMints(requestedGuildId: string, sourceDate: string) {
+    return [...this.mints.values()]
+      .filter((mint) => mint.guildId === requestedGuildId && mint.sourceDate === sourceDate && mint.active)
+      .sort((left, right) => left.mintId - right.mintId);
+  }
+
+  async getMint(requestedGuildId: string, mintId: number) {
+    this.getMintCalls++;
+    return this.mints.get(mintId)?.guildId === requestedGuildId
+      ? this.mints.get(mintId)
+      : undefined;
+  }
+
+  async searchMints(requestedGuildId: string, query: string) {
+    this.searchMintCalls++;
+    return [...this.mints.values()]
+      .filter((mint) =>
+        mint.guildId === requestedGuildId &&
+        mint.active &&
+        (String(mint.mintId).startsWith(query) || mint.project.name.toLowerCase().includes(query.toLowerCase())))
+      .slice(0, 25)
+      .map((mint) => ({ mintId: mint.mintId, label: `#${mint.mintId} · ${mint.project.name} · ${mint.launchDate}` }));
+  }
+
+  async editMint(requestedGuildId: string, mintId: number, updates: AlphaTesseraMintOverrides) {
+    const mint = await this.getMint(requestedGuildId, mintId);
+    if (!mint) return undefined;
+    mint.manualOverrides = { ...mint.manualOverrides, ...updates };
+    mint.launchDate = updates.launchDate ?? mint.launchDate;
+    for (const key of ["name", "mintTime", "supply", "price", "chain", "twitterUrl", "mintUrl"] as const) {
+      if (!Object.hasOwn(updates, key)) continue;
+      const value = updates[key];
+      if (value == null) delete mint.project[key];
+      else mint.project[key] = value;
+    }
+    return mint;
+  }
+
+  async setMintAnnouncementMessageId(requestedGuildId: string, mintId: number, messageId: string) {
+    const mint = await this.getMint(requestedGuildId, mintId);
+    if (mint) mint.announcementMessageId = messageId;
   }
 }
 
@@ -230,11 +336,18 @@ test("unavailable fields remain omitted instead of receiving invented values", (
     footer: { text: "tesserapp.org/calendar · local time" },
   }]), { launchDate: date, calendarMessageId: "calendar-1" });
   assert.deepEqual(parsed?.projects, [{ name: "Small Project" }]);
-  const [page] = buildTesseraDailyMessages(date, parsed?.projects ?? []);
+  const [page] = buildTesseraDailyMessages(date, (parsed?.projects ?? []).map((project, index) => ({
+    mintId: index + 1,
+    launchDate: date,
+    project,
+  })));
   const embed = page?.embeds?.[0];
   const content = embed && "toJSON" in embed ? embed.toJSON().description ?? "" : "";
   assert.equal(content, "**Small Project** | 28/10/2026");
   assert.doesNotMatch(content, /Mint Time|Supply:|Price:|Chain:|Twitter:|OpenSea/);
+  const json = embed && "toJSON" in embed ? embed.toJSON() : undefined;
+  assert.equal(json?.footer?.text, "AlphaCollective Daily Mints • Mint ID: 1");
+  assert.doesNotMatch(json?.footer?.text ?? "", /tesserapp\.org\/calendar|Tessera local time/);
 });
 
 test("formats projects as three pipe-separated lines with 24-hour mint date and time", () => {
@@ -247,7 +360,9 @@ test("formats projects as three pipe-separated lines with 24-hour mint date and 
     twitterUrl: "https://x.com/digitalhumans",
     mintUrl: "https://opensea.io/collection/digital-humans/mint",
   };
-  const [page] = buildTesseraDailyMessages(date, [project]);
+  const [page] = buildTesseraDailyMessages(date, [
+    { mintId: 1, launchDate: date, project },
+  ]);
   const embed = page?.embeds?.[0];
   const content = embed && "toJSON" in embed ? embed.toJSON().description ?? "" : "";
   assert.equal(
@@ -258,28 +373,48 @@ test("formats projects as three pipe-separated lines with 24-hour mint date and 
       "[Twitter](https://x.com/digitalhumans) | [OpenSea](https://opensea.io/collection/digital-humans/mint)",
     ].join("\n"),
   );
+  const firstEmbed = page?.embeds?.[0];
+  const firstJson = firstEmbed && "toJSON" in firstEmbed ? firstEmbed.toJSON() : undefined;
+  assert.equal(firstJson?.footer?.text, "AlphaCollective Daily Mints • Mint ID: 1");
 
-  const [meridiemPage] = buildTesseraDailyMessages(date, [
-    { name: "Night Drop", mintTime: "12:05 AM", supply: "2,000" },
-    { name: "Evening Drop", mintTime: "7:05 PM", price: "0.01 ETH" },
+  const meridiemPages = buildTesseraDailyMessages(date, [
+    { mintId: 2, launchDate: date, project: { name: "Night Drop", mintTime: "12:05 AM", supply: "2,000" } },
+    { mintId: 3, launchDate: date, project: { name: "Evening Drop", mintTime: "7:05 PM", price: "0.01 ETH" } },
   ]);
+  const meridiemPage = meridiemPages.find((message) => {
+    const embed = message.embeds?.[0];
+    return embed && "toJSON" in embed && embed.toJSON().description?.includes("Night Drop");
+  });
+  assert.equal(meridiemPages.length, 2);
   const meridiemEmbed = meridiemPage?.embeds?.[0];
   const meridiemContent = meridiemEmbed && "toJSON" in meridiemEmbed
     ? meridiemEmbed.toJSON().description ?? ""
     : "";
   assert.match(meridiemContent, /\*\*Night Drop\*\* \| 28\/10\/2026 00:05\nSupply: 2,000/);
-  assert.match(meridiemContent, /\*\*Evening Drop\*\* \| 28\/10\/2026 19:05\nPrice: 0\.01 ETH/);
+  const eveningPage = meridiemPages.find((message) => {
+    const embed = message.embeds?.[0];
+    return embed && "toJSON" in embed && embed.toJSON().description?.includes("Evening Drop");
+  });
+  const eveningEmbed = eveningPage?.embeds?.[0];
+  const eveningContent = eveningEmbed && "toJSON" in eveningEmbed
+    ? eveningEmbed.toJSON().description ?? ""
+    : "";
+  assert.match(eveningContent, /\*\*Evening Drop\*\* \| 28\/10\/2026 19:05\nPrice: 0\.01 ETH/);
 });
 
 test("daily output mentions Alpha Army only on the first page and includes no invented ratings", () => {
-  const projects: AlphaTesseraMintProject[] = Array.from({ length: 100 }, (_, index) => ({
-    name: `Project ${String(index + 1).padStart(3, "0")}`,
-    mintTime: "19:50",
-    supply: "1,000",
-    price: "0.01 ETH",
-    chain: "Ethereum",
-    twitterUrl: "https://x.com/project",
-    mintUrl: "https://opensea.io/collection/project/mint",
+  const projects = Array.from({ length: 100 }, (_, index) => ({
+    mintId: index + 1,
+    launchDate: date,
+    project: {
+      name: `Project ${String(index + 1).padStart(3, "0")}`,
+      mintTime: "19:50",
+      supply: "1,000",
+      price: "0.01 ETH",
+      chain: "Ethereum",
+      twitterUrl: "https://x.com/project",
+      mintUrl: "https://opensea.io/collection/project/mint",
+    },
   }));
   const pages = buildTesseraDailyMessages(date, projects);
   assert.ok(pages.length > 1);
@@ -287,6 +422,12 @@ test("daily output mentions Alpha Army only on the first page and includes no in
   assert.deepEqual(pages[0]?.allowedMentions?.roles, [tesseraDailyMintConfig.alphaArmyRoleId]);
   assert.ok(pages.slice(1).every((page) =>
     !page.content?.includes(roleMention) && page.allowedMentions?.roles?.length === 0));
+  const footers = pages.map((page) => {
+    const embed = page.embeds?.[0];
+    return embed && "toJSON" in embed ? embed.toJSON().footer?.text : undefined;
+  });
+  assert.equal(new Set(footers).size, projects.length);
+  assert.ok(footers.includes("AlphaCollective Daily Mints • Mint ID: 1"));
   const text = pages.map((page) => page.embeds?.map((embed) => {
     if ("toJSON" in embed && typeof embed.toJSON === "function") {
       const json = embed.toJSON();
@@ -297,6 +438,172 @@ test("daily output mentions Alpha Army only on the first page and includes no in
   })).join("\n");
   assert.match(text, /Project Launches for 28\/10\/2026/);
   assert.doesNotMatch(text, /DYOR|⭐|4x|20x/i);
+});
+
+test("Mint IDs are unique, stable on source refresh, and preserve manual edits and announcement links", async () => {
+  const store = new MemoryStore();
+  const firstProject = { name: "Digital Humans", supply: "5,000" };
+  const secondProject = { name: "Spuds Onchain", supply: "3,000" };
+  await store.syncMints(guildId, date, [firstProject, secondProject]);
+  const initial = await store.listMints(guildId, date);
+  assert.equal(initial.length, 2);
+  assert.equal(new Set(initial.map((mint) => mint.mintId)).size, 2);
+
+  const original = initial.find((mint) => mint.sourceProject.name === "Digital Humans")!;
+  await store.editMint(guildId, original.mintId, {
+    name: "Digital Humans Updated",
+    launchDate: "2026-10-29",
+  });
+  await store.setMintAnnouncementMessageId(guildId, original.mintId, "discord-message-1");
+  await store.syncMints(guildId, date, [
+    { name: "digital humans", supply: "5,500" },
+    secondProject,
+  ]);
+  const refreshed = await store.getMint(guildId, original.mintId);
+  assert.equal(refreshed?.mintId, original.mintId);
+  assert.equal(refreshed?.project.name, "Digital Humans Updated");
+  assert.equal(refreshed?.project.supply, "5,500");
+  assert.equal(refreshed?.announcementMessageId, "discord-message-1");
+  assert.ok((await store.listMints(guildId, date)).some((mint) =>
+    mint.mintId === original.mintId && mint.launchDate === "2026-10-29"));
+
+  await store.syncMints(guildId, "2026-10-29", [{ name: "Digital Humans", supply: "5,500" }]);
+  const nextDay = await store.listMints(guildId, "2026-10-29");
+  assert.equal(nextDay.length, 1);
+  assert.notEqual(nextDay[0]?.mintId, original.mintId);
+});
+
+test("staff edit updates the existing announcement, not a duplicate, and keeps Mint ID", async () => {
+  const store = new MemoryStore();
+  await store.syncMints(guildId, date, [{
+    name: "Digital Humans",
+    mintTime: "01:00",
+    supply: "5,000",
+    price: "Free",
+    chain: "RH",
+    twitterUrl: "https://x.com/digitalhumans",
+    mintUrl: "https://opensea.io/collection/digital-humans/mint",
+  }]);
+  const record = (await store.listMints(guildId, date))[0]!;
+  await store.setMintAnnouncementMessageId(guildId, record.mintId, "discord-message-42");
+  let editedPayload: Record<string, unknown> | undefined;
+  let sendCount = 0;
+  const announcement = {
+    id: "discord-message-42",
+    content: `Daily Launches ${roleMention}`,
+    embeds: [{ footer: { text: `AlphaCollective Daily Mints • Mint ID: ${record.mintId}` } }],
+    edit: async (payload: Record<string, unknown>) => {
+      editedPayload = payload;
+      return announcement;
+    },
+  };
+  const channel = {
+    isTextBased: () => true,
+    messages: {
+      fetch: async (id: string) => id === "discord-message-42" ? announcement : null,
+    },
+    send: async () => {
+      sendCount++;
+      return announcement;
+    },
+  };
+  const client = {
+    channels: { fetch: async () => channel },
+  } as unknown as import("discord.js").Client;
+  const values: Record<string, string> = {
+    mint_id: String(record.mintId),
+    project_name: "Digital Humans Revised",
+    mint_date: "2026-10-29",
+    mint_time: "20:45",
+    supply: "5,250",
+    price: "0.02 ETH",
+    chain: "Robinhood Chain",
+    twitter_link: "https://x.com/dh",
+    opensea_link: "https://opensea.io/collection/dh/mint",
+  };
+  let deferred = false;
+  const replies: string[] = [];
+  const interaction = {
+    guildId,
+    memberPermissions: { has: (permission: bigint) => permission === PermissionFlagsBits.ManageGuild },
+    options: {
+      getString: (name: string) => values[name] ?? null,
+    },
+    deferred: false,
+    replied: false,
+    deferReply: async () => { deferred = true; },
+    editReply: async (message: string) => { replies.push(message); },
+    reply: async (payload: { content: string }) => { replies.push(payload.content); },
+    followUp: async (payload: { content: string }) => { replies.push(payload.content); },
+  } as unknown as ChatInputCommandInteraction;
+  const logger = { error: () => undefined } as unknown as Logger;
+
+  await handleMintsEditCommand(interaction, client, guildId, store, logger);
+  const updated = await store.getMint(guildId, record.mintId);
+  assert.equal(deferred, true);
+  assert.match(replies.at(-1) ?? "", /existing announcement was edited/i);
+  assert.equal(updated?.mintId, record.mintId);
+  assert.equal(updated?.announcementMessageId, "discord-message-42");
+  assert.equal(updated?.project.name, "Digital Humans Revised");
+  assert.equal(updated?.launchDate, "2026-10-29");
+  assert.equal(sendCount, 0);
+  assert.equal(editedPayload?.content, `Daily Launches ${roleMention}`);
+  assert.deepEqual(editedPayload?.allowedMentions, { parse: [], users: [], roles: [] });
+  const embeds = editedPayload?.embeds as Array<{ toJSON?: () => { title?: string; description?: string; footer?: { text?: string } } }>;
+  const updatedEmbed = embeds[0]?.toJSON?.();
+  assert.equal(updatedEmbed?.title, "Project Launches for 29/10/2026");
+  assert.match(updatedEmbed?.description ?? "", /Digital Humans Revised/);
+  assert.equal(updatedEmbed?.footer?.text, `AlphaCollective Daily Mints • Mint ID: ${record.mintId}`);
+});
+
+test("staff authorization is enforced for edit and autocomplete paths", async () => {
+  const store = new MemoryStore();
+  const logger = { error: () => undefined } as unknown as Logger;
+  const replyMessages: string[] = [];
+  const unauthorized = {
+    guildId,
+    memberPermissions: { has: () => false },
+    options: { getString: () => null },
+    deferred: false,
+    replied: false,
+    reply: async (payload: { content: string }) => { replyMessages.push(payload.content); },
+  } as unknown as ChatInputCommandInteraction;
+  await handleMintsEditCommand(
+    unauthorized,
+    {} as import("discord.js").Client,
+    guildId,
+    store,
+    logger,
+  );
+  assert.match(replyMessages[0] ?? "", /Manage Server/);
+  assert.equal(store.getMintCalls, 0);
+
+  let autocompleteChoices: unknown[] | undefined;
+  const unauthorizedAutocomplete = {
+    guildId,
+    memberPermissions: { has: () => false },
+    options: { getFocused: () => "" },
+    respond: async (choices: unknown[]) => { autocompleteChoices = choices; },
+  } as unknown as import("discord.js").AutocompleteInteraction;
+  await handleMintsAutocomplete(unauthorizedAutocomplete, guildId, store);
+  assert.deepEqual(autocompleteChoices, []);
+  assert.equal(store.searchMintCalls, 0);
+
+  const definition = mintsCommand();
+  assert.equal(definition.default_member_permissions, String(PermissionFlagsBits.ManageGuild));
+  assert.equal(definition.options?.[0]?.name, "edit");
+});
+
+test("mint edit inputs reject invalid dates, times, and off-domain links", () => {
+  const parse = (values: Record<string, string>) => parseMintEditUpdates({
+    options: { getString: (name: string) => values[name] ?? null },
+  } as unknown as ChatInputCommandInteraction);
+
+  assert.throws(() => parse({ mint_date: "2026-02-30" }), /valid calendar date/);
+  assert.throws(() => parse({ mint_time: "25:00" }), /24-hour HH:mm/);
+  assert.throws(() => parse({ twitter_link: "https://x.com.attacker.example/user" }), /supported X\/Twitter/);
+  assert.throws(() => parse({ opensea_link: "http://opensea.io/collection/test/mint" }), /HTTPS domain/);
+  assert.equal(parse({ mint_time: "-" }).mintTime, null);
 });
 
 test("duplicate source events update one daily post, while edits replace saved project details", async () => {
@@ -325,6 +632,7 @@ test("duplicate source events update one daily post, while edits replace saved p
   assert.equal(projects.length, 2);
   assert.equal(projects.find((item) => item.name === "Digital Humans")?.supply, "6,000");
   assert.equal(publishCount, 3);
+  const mintIdsBeforeRestart = (await store.listMints(guildId, date)).map((mint) => mint.mintId);
   await tracker.drain();
 
   const restartedTracker = new TesseraDailyMintTracker(guildId, store, async (launchDate, pages, state) => {
@@ -337,6 +645,10 @@ test("duplicate source events update one daily post, while edits replace saved p
   });
   await restartedTracker.ingest(calendarMessage());
   await restartedTracker.ingest(projectMessage("project-1", "6,000"));
+  assert.deepEqual(
+    (await store.listMints(guildId, date)).map((mint) => mint.mintId),
+    mintIdsBeforeRestart,
+  );
   assert.equal(publishCount, 3);
   await restartedTracker.drain();
 });

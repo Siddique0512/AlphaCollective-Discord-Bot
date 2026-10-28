@@ -18,7 +18,10 @@ import {
   type TesseraMessageLike,
   type ParsedTesseraSource,
 } from "./tessera-mint-parser";
-import type { AlphaTesseraMintProject } from "@workspace/db";
+import type {
+  AlphaTesseraMintOverrides,
+  AlphaTesseraMintProject,
+} from "@workspace/db";
 import type { Logger } from "pino";
 
 export const tesseraDailyMintConfig = {
@@ -41,6 +44,25 @@ export interface TesseraDailyPostState {
   rolePingedAt: Date | null;
 }
 
+export interface TesseraMintRecord {
+  mintId: number;
+  guildId: string;
+  sourceDate: string;
+  sourceKey: string;
+  launchDate: string;
+  sourceProject: AlphaTesseraMintProject;
+  manualOverrides: AlphaTesseraMintOverrides;
+  project: AlphaTesseraMintProject;
+  announcementMessageId?: string;
+  active: boolean;
+}
+
+export interface TesseraMintAnnouncement {
+  mintId: number;
+  launchDate: string;
+  project: AlphaTesseraMintProject;
+}
+
 export interface TesseraDailyMintStore {
   checkStorage(): Promise<void>;
   getSource(sourceMessageId: string): Promise<{
@@ -56,8 +78,23 @@ export interface TesseraDailyMintStore {
     projects: AlphaTesseraMintProject[];
     updatedAt: Date;
   }>>;
+  listSourceDates(guildId: string): Promise<string[]>;
   getPost(guildId: string, date: string): Promise<TesseraDailyPostState | undefined>;
   savePost(guildId: string, date: string, state: TesseraDailyPostState): Promise<void>;
+  syncMints(
+    guildId: string,
+    sourceDate: string,
+    projects: AlphaTesseraMintProject[],
+  ): Promise<void>;
+  listMints(guildId: string, sourceDate: string): Promise<TesseraMintRecord[]>;
+  getMint(guildId: string, mintId: number): Promise<TesseraMintRecord | undefined>;
+  searchMints(guildId: string, query: string): Promise<Array<{ mintId: number; label: string }>>;
+  editMint(
+    guildId: string,
+    mintId: number,
+    updates: AlphaTesseraMintOverrides,
+  ): Promise<TesseraMintRecord | undefined>;
+  setMintAnnouncementMessageId(guildId: string, mintId: number, messageId: string): Promise<void>;
 }
 
 function parseJson<T>(value: unknown, fallback: T): T {
@@ -67,6 +104,36 @@ function parseJson<T>(value: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function projectKey(date: string, name: string): string {
+  return `${date}:${name.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ")}`;
+}
+
+function toMintRecord(row: Record<string, unknown>): TesseraMintRecord {
+  const sourceProject = parseJson<AlphaTesseraMintProject>(row.source_project, { name: "" });
+  const manualOverrides = parseJson<AlphaTesseraMintOverrides>(row.manual_overrides, {});
+  const project: AlphaTesseraMintProject = { ...sourceProject };
+  for (const key of ["name", "mintTime", "supply", "price", "chain", "twitterUrl", "mintUrl"] as const) {
+    if (!Object.hasOwn(manualOverrides, key)) continue;
+    const value = manualOverrides[key];
+    if (value == null) delete project[key];
+    else project[key] = value;
+  }
+  return {
+    mintId: Number(row.mint_id),
+    guildId: String(row.guild_id),
+    sourceDate: String(row.source_date),
+    sourceKey: String(row.source_key),
+    launchDate: String(row.launch_date),
+    sourceProject,
+    manualOverrides,
+    project,
+    ...(row.announcement_message_id
+      ? { announcementMessageId: String(row.announcement_message_id) }
+      : {}),
+    active: Boolean(row.active),
+  };
 }
 
 export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
@@ -79,6 +146,10 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
     await this.sql.query(`SELECT guild_id, launch_date, destination_message_ids,
       payload_hash, role_pinged_at, updated_at
       FROM alpha_tessera_daily_mint_posts LIMIT 0`);
+    await this.sql.query(`SELECT mint_id, guild_id, source_date, source_key, launch_date,
+      source_project, manual_overrides, announcement_message_id, active,
+      created_at, updated_at
+      FROM alpha_tessera_mints LIMIT 0`);
   }
 
   async getSource(sourceMessageId: string) {
@@ -200,6 +271,21 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
     }));
   }
 
+  async listSourceDates(guildId: string) {
+    const result = await this.sql.query(
+      `SELECT DISTINCT source.launch_date::text AS launch_date
+       FROM alpha_tessera_mint_sources AS source
+       INNER JOIN alpha_tessera_daily_mint_posts AS post
+         ON post.guild_id=source.guild_id
+        AND post.launch_date=source.launch_date
+       WHERE source.guild_id=$1
+         AND jsonb_array_length(post.destination_message_ids) > 0
+       ORDER BY launch_date`,
+      [guildId],
+    );
+    return result.rows.map((row) => String(row.launch_date));
+  }
+
   async getPost(guildId: string, date: string) {
     const result = await this.sql.query(
       `SELECT destination_message_ids, payload_hash, role_pinged_at
@@ -231,6 +317,107 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
          ),
          updated_at=now()`,
       [guildId, date, JSON.stringify(state.messageIds), state.payloadHash, state.rolePingedAt],
+    );
+  }
+
+  async syncMints(guildId: string, sourceDate: string, projects: AlphaTesseraMintProject[]) {
+    const keys: string[] = [];
+    for (const project of projects) {
+      const key = projectKey(sourceDate, project.name);
+      keys.push(key);
+      await this.sql.query(
+        `INSERT INTO alpha_tessera_mints
+          (guild_id, source_date, source_key, launch_date, source_project, active, updated_at)
+         VALUES ($1,$2,$3,$2,$4::jsonb,true,now())
+         ON CONFLICT (guild_id, source_key) DO UPDATE SET
+           source_date=EXCLUDED.source_date,
+           launch_date=CASE
+             WHEN alpha_tessera_mints.manual_overrides ? 'launchDate'
+               THEN alpha_tessera_mints.launch_date
+             ELSE EXCLUDED.launch_date
+           END,
+           source_project=EXCLUDED.source_project,
+           active=true,
+           updated_at=now()`,
+        [guildId, sourceDate, key, JSON.stringify(project)],
+      );
+    }
+    await this.sql.query(
+      `UPDATE alpha_tessera_mints
+       SET active=false, updated_at=now()
+       WHERE guild_id=$1 AND source_date=$2 AND active=true
+         AND NOT (source_key=ANY($3::text[]))`,
+      [guildId, sourceDate, keys],
+    );
+  }
+
+  async listMints(guildId: string, sourceDate: string) {
+    const result = await this.sql.query(
+      `SELECT mint_id, guild_id, source_date::text AS source_date, source_key,
+              launch_date::text AS launch_date, source_project, manual_overrides,
+              announcement_message_id, active
+       FROM alpha_tessera_mints
+       WHERE guild_id=$1 AND source_date=$2 AND active=true
+       ORDER BY launch_date, mint_id`,
+      [guildId, sourceDate],
+    );
+    return result.rows.map((row) => toMintRecord(row));
+  }
+
+  async getMint(guildId: string, mintId: number) {
+    const result = await this.sql.query(
+      `SELECT mint_id, guild_id, source_date::text AS source_date, source_key,
+              launch_date::text AS launch_date, source_project, manual_overrides,
+              announcement_message_id, active
+       FROM alpha_tessera_mints WHERE guild_id=$1 AND mint_id=$2 LIMIT 1`,
+      [guildId, mintId],
+    );
+    return result.rows[0] ? toMintRecord(result.rows[0]) : undefined;
+  }
+
+  async searchMints(guildId: string, query: string) {
+    const result = await this.sql.query(
+      `SELECT mint_id,
+              COALESCE(manual_overrides->>'name', source_project->>'name') AS name,
+              launch_date::text AS launch_date
+       FROM alpha_tessera_mints
+       WHERE guild_id=$1 AND active=true
+         AND (mint_id::text LIKE $2 OR LOWER(COALESCE(
+           manual_overrides->>'name', source_project->>'name'
+         )) LIKE $3)
+       ORDER BY mint_id DESC LIMIT 25`,
+      [guildId, `${query}%`, `%${query.toLocaleLowerCase()}%`],
+    );
+    return result.rows.map((row) => {
+      const mintId = Number(row.mint_id);
+      return {
+        mintId,
+        label: `#${mintId} · ${String(row.name ?? "Unnamed mint")} · ${String(row.launch_date)}`.slice(0, 100),
+      };
+    });
+  }
+
+  async editMint(guildId: string, mintId: number, updates: AlphaTesseraMintOverrides) {
+    const result = await this.sql.query(
+      `UPDATE alpha_tessera_mints
+       SET manual_overrides=manual_overrides || $3::jsonb,
+           launch_date=COALESCE(($3::jsonb->>'launchDate')::date, launch_date),
+           updated_at=now()
+       WHERE guild_id=$1 AND mint_id=$2
+       RETURNING mint_id, guild_id, source_date::text AS source_date, source_key,
+                 launch_date::text AS launch_date, source_project, manual_overrides,
+                 announcement_message_id, active`,
+      [guildId, mintId, JSON.stringify(updates)],
+    );
+    return result.rows[0] ? toMintRecord(result.rows[0]) : undefined;
+  }
+
+  async setMintAnnouncementMessageId(guildId: string, mintId: number, messageId: string) {
+    await this.sql.query(
+      `UPDATE alpha_tessera_mints
+       SET announcement_message_id=$3, updated_at=now()
+       WHERE guild_id=$1 AND mint_id=$2`,
+      [guildId, mintId, messageId],
     );
   }
 }
@@ -304,56 +491,44 @@ function projectBlock(project: AlphaTesseraMintProject, launchDate: string): str
   return lines.join("\n");
 }
 
-export function buildTesseraDailyMessages(
-  launchDate: string,
-  projects: AlphaTesseraMintProject[],
-): MessageCreateOptions[] {
-  const sorted = [...projects].sort((left, right) =>
-    left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
-  const blocks = sorted.map((project) => projectBlock(project, launchDate));
-  if (!blocks.length) blocks.push("No current project details are listed by Tessera for this date.");
-
-  const chunks: string[] = [];
-  let current = "";
-  for (const block of blocks) {
-    const next = current ? `${current}\n\n${block}` : block;
-    if (current && next.length > 3400) {
-      chunks.push(current);
-      current = block;
-    } else {
-      current = next;
-    }
-  }
-  if (current) chunks.push(current);
-
-  return chunks.map((description, index) => {
-    const page = index + 1;
-    const embed = new EmbedBuilder()
-      .setColor(embedBorderColor)
-      .setTitle(
-        `Project Launches for ${formatDiscordDate(launchDate)}${page > 1 ? ` · Continued ${page}` : ""}`,
-      )
-      .setDescription(description)
-      .setFooter({
-        text: `AlphaCollective · Tessera local time · ${launchDate} · page ${page}/${chunks.length}`,
-      });
-    const content = page === 1
+export function buildTesseraMintAnnouncement(
+  mint: TesseraMintAnnouncement,
+  includeRoleMention: boolean,
+): MessageCreateOptions {
+  const embed = new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle(`Project Launches for ${formatDiscordDate(mint.launchDate)}`)
+    .setDescription(projectBlock(mint.project, mint.launchDate))
+    .setFooter({ text: `AlphaCollective Daily Mints • Mint ID: ${mint.mintId}` });
+  return {
+    content: includeRoleMention
       ? `Daily Launches <@&${tesseraDailyMintConfig.alphaArmyRoleId}>`
-      : `Daily Launches · ${formatDiscordDate(launchDate)} · continued`;
-    return {
-      content,
-      embeds: [embed],
-      allowedMentions: {
-        parse: [],
-        users: [],
-        roles: page === 1 ? [tesseraDailyMintConfig.alphaArmyRoleId] : [],
-      },
-    };
-  });
+      : `Daily Launches · ${formatDiscordDate(mint.launchDate)} · continued`,
+    embeds: [embed],
+    allowedMentions: {
+      parse: [],
+      users: [],
+      roles: includeRoleMention ? [tesseraDailyMintConfig.alphaArmyRoleId] : [],
+    },
+  };
 }
 
-function footerMarker(date: string, page: number): string {
-  return `Tessera local time · ${date} · page ${page}/`;
+export function buildTesseraDailyMessages(
+  launchDate: string,
+  projects: TesseraMintAnnouncement[],
+): MessageCreateOptions[] {
+  return [...projects]
+    .sort((left, right) =>
+      left.project.name.localeCompare(right.project.name, undefined, { sensitivity: "base" }))
+    .map((mint, index) =>
+      buildTesseraMintAnnouncement(
+        { ...mint, launchDate: mint.launchDate || launchDate },
+        index === 0,
+      ));
+}
+
+function footerMarker(mintId: number): string {
+  return `AlphaCollective Daily Mints • Mint ID: ${mintId}`;
 }
 
 export function hashTesseraDailyMessages(messages: MessageCreateOptions[]): string {
@@ -434,15 +609,29 @@ export class TesseraDailyMintTracker {
     const next = pending.then(async () => {
       const sources = await this.store.listSources(this.guildId, date);
       const projects = mergeTesseraProjects(sources);
+      await this.store.syncMints(this.guildId, date, projects);
+      const mints = await this.store.listMints(this.guildId, date);
       const state = await this.store.getPost(this.guildId, date);
-      if (!projects.length && !state?.messageIds.length) return;
-      const pages = buildTesseraDailyMessages(date, projects);
+      if (!mints.length && !state?.messageIds.length) return;
+      const pages = buildTesseraDailyMessages(
+        date,
+        mints.map((mint) => ({
+          mintId: mint.mintId,
+          launchDate: mint.launchDate,
+          project: mint.project,
+        })),
+      );
       const hash = hashTesseraDailyMessages(pages);
       if (state?.payloadHash === hash && state.messageIds.length === pages.length) return;
       await this.publish(date, pages, state);
     });
     this.dateQueues.set(date, next.catch(() => {}));
     return next;
+  }
+
+  async reconcileStoredDates() {
+    const dates = await this.store.listSourceDates(this.guildId);
+    for (const date of dates) await this.render(date);
   }
 }
 
@@ -463,8 +652,8 @@ function toTesseraMessage(message: Message): TesseraMessageLike {
   };
 }
 
-function isPostMarker(message: Message, date: string, page: number): boolean {
-  return message.embeds.some((embed) => embed.footer?.text?.includes(footerMarker(date, page)));
+function isPostMarker(message: Message, mintId: number): boolean {
+  return message.embeds.some((embed) => embed.footer?.text === footerMarker(mintId));
 }
 
 async function fetchRecentSourceMessages(channel: TextChannel): Promise<Message[]> {
@@ -565,9 +754,18 @@ export async function startTesseraDailyMints(
     await store.savePost(guildId, date, state);
 
     for (let index = 0; index < pages.length; index++) {
-      const page = index + 1;
+      const page = pages[index]!;
+      const footer = page.embeds?.[0] && "toJSON" in page.embeds[0]
+        ? page.embeds[0].toJSON().footer?.text
+        : undefined;
+      const mintId = Number(footer?.match(/Mint ID: (\d+)$/)?.[1]);
+      if (!Number.isSafeInteger(mintId) || mintId < 1) {
+        throw new Error("Tessera announcement is missing its persistent Mint ID.");
+      }
+      const mintRecord = await store.getMint(guildId, mintId);
+      if (!mintRecord) throw new Error(`Tessera Mint ID ${mintId} is no longer stored.`);
       let existing: Message | undefined;
-      const storedId = ids[index];
+      const storedId = mintRecord.announcementMessageId ?? ids[index];
       if (storedId) {
         try {
           existing = await destinationChannel.messages.fetch(storedId);
@@ -575,12 +773,12 @@ export async function startTesseraDailyMints(
           existing = undefined;
         }
       }
-      existing ??= messages.find((candidate) => isPostMarker(candidate, date, page));
+      existing ??= messages.find((candidate) => isPostMarker(candidate, mintId));
 
       if (existing) {
         await existing.edit({
-          content: pages[index]!.content,
-          embeds: pages[index]!.embeds,
+          content: page.content,
+          embeds: page.embeds,
           allowedMentions: { parse: [], users: [], roles: [] },
         });
         ids[index] = existing.id;
@@ -588,12 +786,12 @@ export async function startTesseraDailyMints(
       } else {
         const shouldPing = index === 0 && !state.rolePingedAt;
         const options: MessageCreateOptions = {
-          ...pages[index]!,
+          ...page,
           allowedMentions: shouldPing
-            ? pages[index]!.allowedMentions
+            ? page.allowedMentions
             : { parse: [], users: [], roles: [] },
           nonce: createHash("sha256")
-            .update(`${guildId}:${date}:${page}:${state.payloadHash}`)
+            .update(`${guildId}:tessera-mint:${mintId}`)
             .digest("hex")
             .slice(0, 24),
           enforceNonce: true,
@@ -604,6 +802,7 @@ export async function startTesseraDailyMints(
       }
       state.messageIds = ids.slice(0, index + 1);
       await store.savePost(guildId, date, state);
+      await store.setMintAnnouncementMessageId(guildId, mintId, ids[index]!);
     }
 
     for (const extraId of ids.slice(pages.length)) {
@@ -668,6 +867,14 @@ export async function startTesseraDailyMints(
     logger.warn(
       { channelId: sourceChannel.id },
       "Tessera history backfill failed; new messages and edits will still be tracked.",
+    );
+  }
+  try {
+    await tracker.reconcileStoredDates();
+  } catch {
+    logger.warn(
+      { guildId },
+      "Tessera stored-date reconciliation failed; source history backfill and later edits will continue.",
     );
   }
   bootstrapping = false;
