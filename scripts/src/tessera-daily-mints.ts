@@ -240,16 +240,67 @@ function formatDiscordDate(isoDate: string): string {
   return `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year}`;
 }
 
-function projectBlock(project: AlphaTesseraMintProject): string {
-  const lines = [`**${escapeMarkdown(project.name)}**`];
-  if (project.mintTime) {
-    lines.push(`Mint Time (Tessera local): ${escapeMarkdown(project.mintTime)}`);
+function formatProjectMintDateTime(launchDate: string, mintTime?: string): string {
+  let date = launchDate;
+  let rawTime = mintTime?.trim();
+  const datedTime = rawTime?.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s+(.+)$/);
+  if (datedTime) {
+    const months = [
+      "january", "february", "march", "april", "may", "june",
+      "july", "august", "september", "october", "november", "december",
+    ];
+    const month = months.findIndex((name) =>
+      name === datedTime[2]!.toLowerCase() ||
+      name.slice(0, 3) === datedTime[2]!.toLowerCase());
+    const day = Number(datedTime[1]);
+    const year = Number(datedTime[3]);
+    const parsedDate = new Date(Date.UTC(year, month, day));
+    if (
+      month >= 0 &&
+      parsedDate.getUTCFullYear() === year &&
+      parsedDate.getUTCMonth() === month &&
+      parsedDate.getUTCDate() === day
+    ) {
+      date = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
+    rawTime = datedTime[4]!.trim();
   }
-  if (project.supply) lines.push(`Supply: ${escapeMarkdown(project.supply)}`);
-  if (project.price) lines.push(`Price: ${escapeMarkdown(project.price)}`);
-  if (project.chain) lines.push(`Chain: ${escapeMarkdown(project.chain)}`);
-  if (project.twitterUrl) lines.push(`Twitter: [Open X](${project.twitterUrl})`);
-  if (project.mintUrl) lines.push(`Mint Link: [OpenSea](${project.mintUrl})`);
+
+  const time = rawTime?.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (!time) return formatDiscordDate(date);
+
+  let hour = Number(time[1]);
+  const minute = Number(time[2] ?? "0");
+  const meridiem = time[3]?.toUpperCase();
+  if (minute > 59 || (meridiem ? hour < 1 || hour > 12 : hour > 23)) {
+    return formatDiscordDate(date);
+  }
+  if (meridiem) {
+    hour %= 12;
+    if (meridiem === "PM") hour += 12;
+  }
+  return `${formatDiscordDate(date)} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+function projectBlock(project: AlphaTesseraMintProject, launchDate: string): string {
+  const lines = [
+    `**${escapeMarkdown(project.name)}** | ${formatProjectMintDateTime(
+      launchDate,
+      project.mintTime,
+    )}`,
+  ];
+  const details = [
+    project.supply ? `Supply: ${escapeMarkdown(project.supply)}` : undefined,
+    project.price ? `Price: ${escapeMarkdown(project.price)}` : undefined,
+    project.chain ? `Chain: ${escapeMarkdown(project.chain)}` : undefined,
+  ].filter((detail): detail is string => detail !== undefined);
+  if (details.length) lines.push(details.join(" | "));
+
+  const links = [
+    project.twitterUrl ? `[Twitter](${project.twitterUrl})` : undefined,
+    project.mintUrl ? `[OpenSea](${project.mintUrl})` : undefined,
+  ].filter((link): link is string => link !== undefined);
+  if (links.length) lines.push(links.join(" | "));
   return lines.join("\n");
 }
 
@@ -259,7 +310,7 @@ export function buildTesseraDailyMessages(
 ): MessageCreateOptions[] {
   const sorted = [...projects].sort((left, right) =>
     left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
-  const blocks = sorted.map(projectBlock);
+  const blocks = sorted.map((project) => projectBlock(project, launchDate));
   if (!blocks.length) blocks.push("No current project details are listed by Tessera for this date.");
 
   const chunks: string[] = [];

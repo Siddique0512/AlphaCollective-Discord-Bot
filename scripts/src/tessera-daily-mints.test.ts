@@ -233,7 +233,42 @@ test("unavailable fields remain omitted instead of receiving invented values", (
   const [page] = buildTesseraDailyMessages(date, parsed?.projects ?? []);
   const embed = page?.embeds?.[0];
   const content = embed && "toJSON" in embed ? embed.toJSON().description ?? "" : "";
-  assert.doesNotMatch(content, /Mint Time|Supply:|Price:|Chain:|Twitter:|Mint Link:/);
+  assert.equal(content, "**Small Project** | 28/10/2026");
+  assert.doesNotMatch(content, /Mint Time|Supply:|Price:|Chain:|Twitter:|OpenSea/);
+});
+
+test("formats projects as three pipe-separated lines with 24-hour mint date and time", () => {
+  const project: AlphaTesseraMintProject = {
+    name: "Digital Humans",
+    mintTime: "28 October 2026 01:00",
+    supply: "5,000",
+    price: "Free",
+    chain: "RH",
+    twitterUrl: "https://x.com/digitalhumans",
+    mintUrl: "https://opensea.io/collection/digital-humans/mint",
+  };
+  const [page] = buildTesseraDailyMessages(date, [project]);
+  const embed = page?.embeds?.[0];
+  const content = embed && "toJSON" in embed ? embed.toJSON().description ?? "" : "";
+  assert.equal(
+    content,
+    [
+      "**Digital Humans** | 28/10/2026 01:00",
+      "Supply: 5,000 | Price: Free | Chain: RH",
+      "[Twitter](https://x.com/digitalhumans) | [OpenSea](https://opensea.io/collection/digital-humans/mint)",
+    ].join("\n"),
+  );
+
+  const [meridiemPage] = buildTesseraDailyMessages(date, [
+    { name: "Night Drop", mintTime: "12:05 AM", supply: "2,000" },
+    { name: "Evening Drop", mintTime: "7:05 PM", price: "0.01 ETH" },
+  ]);
+  const meridiemEmbed = meridiemPage?.embeds?.[0];
+  const meridiemContent = meridiemEmbed && "toJSON" in meridiemEmbed
+    ? meridiemEmbed.toJSON().description ?? ""
+    : "";
+  assert.match(meridiemContent, /\*\*Night Drop\*\* \| 28\/10\/2026 00:05\nSupply: 2,000/);
+  assert.match(meridiemContent, /\*\*Evening Drop\*\* \| 28\/10\/2026 19:05\nPrice: 0\.01 ETH/);
 });
 
 test("daily output mentions Alpha Army only on the first page and includes no invented ratings", () => {
