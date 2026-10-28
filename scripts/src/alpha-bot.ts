@@ -59,6 +59,7 @@ import { inspectProductionDatabase } from "./production-preflight";
 import { startMintAlerts } from "./mint-worker";
 import { syncRetiredCommands } from "./command-retirement";
 import { chatRewardIntents, startChatRewards } from "./chat-reward-listener";
+import { startTesseraDailyMints } from "./tessera-daily-mints";
 import {
   handleRaidsLeaderboardButton,
   handleRaidsLeaderboardCommand,
@@ -88,6 +89,7 @@ let stopAuctionMaintenance: (() => void) | undefined;
 let stopRaidMaintenance: (() => void) | undefined;
 let stopMintAlerts: (() => Promise<void>) | undefined;
 let stopChatRewards: (() => Promise<void>) | undefined;
+let stopTesseraDailyMints: (() => Promise<void>) | undefined;
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
 
@@ -698,6 +700,11 @@ async function main() {
   gatewayStartupAbort.signal.throwIfAborted();
   await client.login(token);
   await ready;
+  try {
+    stopTesseraDailyMints = await startTesseraDailyMints(client, pool, guildId, logger);
+  } catch {
+    logger.error("Tessera daily mints could not initialize; existing bot features remain available.");
+  }
   await registerBalanceCommand();
   await registerLeaderboardCommand();
   await registerOwnerBalanceCommands();
@@ -746,6 +753,7 @@ function shutdown(signal: string): Promise<void> {
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
     await stopMintAlerts?.();
+    await stopTesseraDailyMints?.();
     await client.destroy();
     await stopChatRewards?.();
     releaseInstanceLock?.();
