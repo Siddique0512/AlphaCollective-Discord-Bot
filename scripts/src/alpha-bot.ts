@@ -64,6 +64,7 @@ import {
   createTesseraMintStore,
   handleMintsAutocomplete,
   handleMintsEditCommand,
+  handleMintsEditModal,
   registerMintsCommand,
 } from "./tessera-mints-command";
 import {
@@ -505,6 +506,22 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId.startsWith("tessera-daily-edit:")
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleMintsEditModal(
+          interaction,
+          client,
+          guildId,
+          createTesseraMintStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
     if (interaction.isAutocomplete() && interaction.commandName === "mints") {
       dispatchInteraction(interaction, () =>
         handleMintsAutocomplete(interaction, guildId, createTesseraMintStore(pool)),
@@ -514,13 +531,7 @@ async function main() {
 
     if (interaction.isChatInputCommand() && interaction.commandName === "mints") {
       dispatchInteraction(interaction, () =>
-        handleMintsEditCommand(
-          interaction,
-          client,
-          guildId,
-          createTesseraMintStore(pool),
-          logger,
-        ),
+        handleMintsEditCommand(interaction, guildId),
       );
       return;
     }

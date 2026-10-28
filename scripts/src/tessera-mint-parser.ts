@@ -47,10 +47,10 @@ const monthNumbers = new Map<string, number>([
 ]);
 
 const chains = new Map<string, string>([
-  ["RH", "Robinhood Chain"],
-  ["ETH", "Ethereum"],
+  ["RH", "RH"],
+  ["ETH", "ETH"],
   ["ETHEREUM", "Ethereum"],
-  ["SOL", "Solana"],
+  ["SOL", "SOL"],
   ["SOLANA", "Solana"],
   ["BASE", "Base"],
   ["INK", "Ink"],
@@ -122,8 +122,8 @@ function isPriceToken(value: string): boolean {
 function formatTablePrice(value: string, chain: string | undefined): string {
   if (/^(free|tbd|n\/a)$/i.test(value)) return value;
   if (/\b(?:eth|weth|sol|usdc|usdt)\b/i.test(value)) return value;
-  if (chain === "Ethereum") return `${value} ETH`;
-  if (chain === "Solana") return `${value} SOL`;
+  if (chain === "Ethereum" || chain === "ETH") return `${value} ETH`;
+  if (chain === "Solana" || chain === "SOL") return `${value} SOL`;
   return value;
 }
 
@@ -137,10 +137,15 @@ function parseCalendarRow(line: string): AlphaTesseraMintProject | undefined {
   const tokens = normalized.split(/\s+/).filter(Boolean);
   if (!tokens.length) return;
 
+  // A row beginning with a chain symbol has no project name. Previously,
+  // "ETH · 0.0003 3k" fell through to price parsing and was announced as a
+  // project named "ETH ·".
+  if (canonicalChain(tokens[0]!)) return;
+
   const chainIndex = tokens.findIndex((token, index) => index > 0 && canonicalChain(token));
   if (chainIndex > 0) {
     const name = tokens.slice(0, chainIndex).join(" ").trim();
-    if (!name || /^(name|project)$/i.test(name)) return;
+    if (!isValidProjectName(name)) return;
     const chain = canonicalChain(tokens[chainIndex]!);
     let nextIndex = chainIndex + 1;
     const rawPrice = tokens[nextIndex];
@@ -162,7 +167,7 @@ function parseCalendarRow(line: string): AlphaTesseraMintProject | undefined {
   const priceIndex = tokens.findIndex((token, index) => index > 0 && isPriceToken(token));
   if (priceIndex > 0) {
     const name = tokens.slice(0, priceIndex).join(" ").trim();
-    if (!name || /^(name|project)$/i.test(name)) return;
+    if (!isValidProjectName(name)) return;
     const price = tokens[priceIndex]!;
     const supplyCandidate = tokens[priceIndex + 1];
     const supply = supplyCandidate &&
@@ -176,8 +181,24 @@ function parseCalendarRow(line: string): AlphaTesseraMintProject | undefined {
     };
   }
 
-  if (!hasRowNumber || /^(name|project)$/i.test(normalized)) return;
+  if (!hasRowNumber || !isValidProjectName(normalized)) return;
   return { name: normalized };
+}
+
+function isValidProjectName(value: string): boolean {
+  const name = cleanText(value).replace(/^[|·•:\-]+\s*|\s*[|·•:\-]+$/g, "").trim();
+  if (
+    name.length < 2 ||
+    name.length > 100 ||
+    !/\p{L}/u.test(name) ||
+    /(?:https?:\/\/|www\.|tesserapp\.org)/i.test(name) ||
+    /^(?:name|project|daily\s+mints?|upcoming|live|calendar|phases|links?|supply|price|chain)\b/i.test(name) ||
+    /^(?:RH|ETH|SOL|BASE|INK|POL|ARB|OP)\s*[|·:-]?\s*(?:free|tbd|n\/a|\d)/i.test(name) ||
+    /^(?:Ethereum|Robinhood\s+Chain|Solana|Polygon|Arbitrum|Optimism|Base|Ink)\s*[|·:-]?\s*(?:free|tbd|n\/a|\d)/i.test(name) ||
+    /^[\d,.]+\s*(?:ETH|WETH|SOL|USDC|USDT)?$/i.test(name) ||
+    /^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}(?:\s|$)/.test(name)
+  ) return false;
+  return true;
 }
 
 function parseCalendarProjects(text: string): AlphaTesseraMintProject[] {
@@ -275,9 +296,9 @@ function parsePrice(text: string, chain?: string): string | undefined {
   const free = text.match(/\bfree\b/i);
   if (free) return "Free";
 
-  const chainToken = chain === "Ethereum" ? "(?:ETH|Ethereum)" :
-    chain === "Solana" ? "(?:SOL|Solana)" :
-      chain === "Robinhood Chain" ? "RH" : undefined;
+  const chainToken = chain === "Ethereum" || chain === "ETH" ? "(?:ETH|Ethereum)" :
+    chain === "Solana" || chain === "SOL" ? "(?:SOL|Solana)" :
+      chain === "RH" ? "RH" : undefined;
   if (chainToken) {
     const match = text.match(new RegExp(
       `\\b${chainToken}\\s*[·|:-]\\s*([\\d][\\d,.]*(?:\\.\\d+)?)\\b`,
@@ -315,7 +336,7 @@ function parseProjectEmbed(
   embed: TesseraEmbedLike,
 ): AlphaTesseraMintProject | undefined {
   const name = cleanText(embed.title ?? "");
-  if (!name || /daily\s+mints?/i.test(name)) return;
+  if (/^(?:daily\s+mints?|project\s+launches?)\b/i.test(name) || !isValidProjectName(name)) return;
   const details = [embed.description ?? "", ...(embed.fields ?? []).flatMap((field) => [
     field.name ?? "",
     field.value ?? "",

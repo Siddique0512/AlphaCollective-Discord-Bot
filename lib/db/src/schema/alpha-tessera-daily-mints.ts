@@ -65,6 +65,7 @@ export const alphaTesseraMintSourcesTable = pgTable(
 export const alphaTesseraDailyMintPostsTable = pgTable(
   "alpha_tessera_daily_mint_posts",
   {
+    mintId: serial("mint_id").notNull(),
     guildId: text("guild_id").notNull(),
     launchDate: date("launch_date", { mode: "string" }).notNull(),
     destinationMessageIds: jsonb("destination_message_ids")
@@ -73,6 +74,7 @@ export const alphaTesseraDailyMintPostsTable = pgTable(
       .default(sql`'[]'::jsonb`),
     payloadHash: text("payload_hash").notNull().default(""),
     rolePingedAt: timestamp("role_pinged_at", { withTimezone: true }),
+    announcementText: text("announcement_text"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -80,6 +82,7 @@ export const alphaTesseraDailyMintPostsTable = pgTable(
       columns: [table.guildId, table.launchDate],
       name: "alpha_tessera_daily_mint_posts_pkey",
     }),
+    uniqueIndex("alpha_tessera_daily_mint_posts_mint_id_uq").on(table.mintId),
   ],
 );
 

@@ -39,9 +39,16 @@ export interface TesseraSourceRecord extends ParsedTesseraSource {
 }
 
 export interface TesseraDailyPostState {
+  mintId: number;
   messageIds: string[];
   payloadHash: string;
   rolePingedAt: Date | null;
+  announcementText: string | null;
+}
+
+export interface TesseraDailyPostRecord {
+  launchDate: string;
+  state: TesseraDailyPostState;
 }
 
 export interface TesseraMintRecord {
@@ -80,6 +87,10 @@ export interface TesseraDailyMintStore {
   }>>;
   listSourceDates(guildId: string): Promise<string[]>;
   getPost(guildId: string, date: string): Promise<TesseraDailyPostState | undefined>;
+  ensurePost(guildId: string, date: string): Promise<TesseraDailyPostState>;
+  getDailyPostByMintId(guildId: string, mintId: number): Promise<TesseraDailyPostRecord | undefined>;
+  searchDailyPosts(guildId: string, query: string): Promise<Array<{ mintId: number; label: string }>>;
+  saveAnnouncementText(guildId: string, mintId: number, text: string): Promise<TesseraDailyPostRecord | undefined>;
   savePost(guildId: string, date: string, state: TesseraDailyPostState): Promise<void>;
   syncMints(
     guildId: string,
@@ -143,8 +154,8 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
     await this.sql.query(`SELECT source_message_id, guild_id, launch_date,
       date_source_message_id, source_kind, source_created_at, projects, updated_at
       FROM alpha_tessera_mint_sources LIMIT 0`);
-    await this.sql.query(`SELECT guild_id, launch_date, destination_message_ids,
-      payload_hash, role_pinged_at, updated_at
+    await this.sql.query(`SELECT mint_id, guild_id, launch_date, destination_message_ids,
+      payload_hash, role_pinged_at, announcement_text, updated_at
       FROM alpha_tessera_daily_mint_posts LIMIT 0`);
     await this.sql.query(`SELECT mint_id, guild_id, source_date, source_key, launch_date,
       source_project, manual_overrides, announcement_message_id, active,
@@ -288,7 +299,7 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
 
   async getPost(guildId: string, date: string) {
     const result = await this.sql.query(
-      `SELECT destination_message_ids, payload_hash, role_pinged_at
+      `SELECT mint_id, destination_message_ids, payload_hash, role_pinged_at, announcement_text
        FROM alpha_tessera_daily_mint_posts
        WHERE guild_id=$1 AND launch_date=$2`,
       [guildId, date],
@@ -296,9 +307,86 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
     const row = result.rows[0];
     if (!row) return undefined;
     return {
+      mintId: Number(row.mint_id),
       messageIds: parseJson<string[]>(row.destination_message_ids, []),
       payloadHash: String(row.payload_hash ?? ""),
       rolePingedAt: row.role_pinged_at ? new Date(row.role_pinged_at) : null,
+      announcementText: row.announcement_text == null ? null : String(row.announcement_text),
+    };
+  }
+
+  async ensurePost(guildId: string, date: string) {
+    await this.sql.query(
+      `INSERT INTO alpha_tessera_daily_mint_posts (guild_id, launch_date)
+       VALUES ($1,$2)
+       ON CONFLICT (guild_id, launch_date) DO NOTHING`,
+      [guildId, date],
+    );
+    const state = await this.getPost(guildId, date);
+    if (!state) throw new Error("Could not create the persistent Tessera daily announcement record.");
+    return state;
+  }
+
+  async getDailyPostByMintId(guildId: string, mintId: number) {
+    const result = await this.sql.query(
+      `SELECT launch_date::text AS launch_date, mint_id, destination_message_ids,
+              payload_hash, role_pinged_at, announcement_text
+       FROM alpha_tessera_daily_mint_posts
+       WHERE guild_id=$1 AND mint_id=$2
+       LIMIT 1`,
+      [guildId, mintId],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return {
+      launchDate: String(row.launch_date),
+      state: {
+        mintId: Number(row.mint_id),
+        messageIds: parseJson<string[]>(row.destination_message_ids, []),
+        payloadHash: String(row.payload_hash ?? ""),
+        rolePingedAt: row.role_pinged_at ? new Date(row.role_pinged_at) : null,
+        announcementText: row.announcement_text == null ? null : String(row.announcement_text),
+      },
+    };
+  }
+
+  async searchDailyPosts(guildId: string, query: string) {
+    const result = await this.sql.query(
+      `SELECT mint_id, launch_date::text AS launch_date
+       FROM alpha_tessera_daily_mint_posts
+       WHERE guild_id=$1
+         AND jsonb_array_length(destination_message_ids) > 0
+         AND mint_id::text LIKE $2
+       ORDER BY launch_date DESC
+       LIMIT 25`,
+      [guildId, `${query}%`],
+    );
+    return result.rows.map((row) => {
+      const mintId = Number(row.mint_id);
+      return { mintId, label: `#${mintId} · ${String(row.launch_date)}`.slice(0, 100) };
+    });
+  }
+
+  async saveAnnouncementText(guildId: string, mintId: number, text: string) {
+    const result = await this.sql.query(
+      `UPDATE alpha_tessera_daily_mint_posts
+       SET announcement_text=$3, payload_hash='', updated_at=now()
+       WHERE guild_id=$1 AND mint_id=$2
+       RETURNING launch_date::text AS launch_date, mint_id, destination_message_ids,
+                 payload_hash, role_pinged_at, announcement_text`,
+      [guildId, mintId, text],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return {
+      launchDate: String(row.launch_date),
+      state: {
+        mintId: Number(row.mint_id),
+        messageIds: parseJson<string[]>(row.destination_message_ids, []),
+        payloadHash: String(row.payload_hash ?? ""),
+        rolePingedAt: row.role_pinged_at ? new Date(row.role_pinged_at) : null,
+        announcementText: row.announcement_text == null ? null : String(row.announcement_text),
+      },
     };
   }
 
@@ -306,8 +394,8 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
     await this.sql.query(
       `INSERT INTO alpha_tessera_daily_mint_posts
          (guild_id, launch_date, destination_message_ids, payload_hash,
-          role_pinged_at, updated_at)
-       VALUES ($1,$2,$3::jsonb,$4,$5,now())
+          role_pinged_at, announcement_text, updated_at)
+       VALUES ($1,$2,$3::jsonb,$4,$5,$6,now())
        ON CONFLICT (guild_id, launch_date) DO UPDATE SET
          destination_message_ids=EXCLUDED.destination_message_ids,
          payload_hash=EXCLUDED.payload_hash,
@@ -315,8 +403,19 @@ export class PostgresTesseraDailyMintStore implements TesseraDailyMintStore {
            alpha_tessera_daily_mint_posts.role_pinged_at,
            EXCLUDED.role_pinged_at
          ),
+         announcement_text=COALESCE(
+           EXCLUDED.announcement_text,
+           alpha_tessera_daily_mint_posts.announcement_text
+         ),
          updated_at=now()`,
-      [guildId, date, JSON.stringify(state.messageIds), state.payloadHash, state.rolePingedAt],
+      [
+        guildId,
+        date,
+        JSON.stringify(state.messageIds),
+        state.payloadHash,
+        state.rolePingedAt,
+        state.announcementText,
+      ],
     );
   }
 
@@ -471,7 +570,7 @@ function formatProjectMintDateTime(launchDate: string, mintTime?: string): strin
 
 function projectBlock(project: AlphaTesseraMintProject, launchDate: string): string {
   const lines = [
-    `**${escapeMarkdown(project.name)}** | ${formatProjectMintDateTime(
+    `${escapeMarkdown(project.name)} | ${formatProjectMintDateTime(
       launchDate,
       project.mintTime,
     )}`,
@@ -492,23 +591,36 @@ function projectBlock(project: AlphaTesseraMintProject, launchDate: string): str
 }
 
 export function buildTesseraMintAnnouncement(
-  mint: TesseraMintAnnouncement,
-  includeRoleMention: boolean,
+  launchDate: string,
+  mintId: number,
+  projects: TesseraMintAnnouncement[],
+  announcementText?: string | null,
 ): MessageCreateOptions {
+  const description = announcementText ?? [...projects]
+    .sort((left, right) =>
+      left.project.name.localeCompare(right.project.name, undefined, { sensitivity: "base" }))
+    .map((mint) => projectBlock(mint.project, mint.launchDate || launchDate))
+    .join("\n\n");
+  if (!description.trim()) {
+    throw new Error("Tessera daily announcement has no project details to publish.");
+  }
+  if (description.length > 4096) {
+    throw new Error(
+      `Tessera daily announcement exceeds Discord's 4096-character embed description limit (${description.length} characters).`,
+    );
+  }
   const embed = new EmbedBuilder()
     .setColor(embedBorderColor)
-    .setTitle(`Project Launches for ${formatDiscordDate(mint.launchDate)}`)
-    .setDescription(projectBlock(mint.project, mint.launchDate))
-    .setFooter({ text: `AlphaCollective Daily Mints • Mint ID: ${mint.mintId}` });
+    .setTitle(`Project Launches for ${formatDiscordDate(launchDate)}`)
+    .setDescription(description)
+    .setFooter({ text: footerMarker(mintId) });
   return {
-    content: includeRoleMention
-      ? `Daily Launches <@&${tesseraDailyMintConfig.alphaArmyRoleId}>`
-      : `Daily Launches · ${formatDiscordDate(mint.launchDate)} · continued`,
+    content: `Daily Launches <@&${tesseraDailyMintConfig.alphaArmyRoleId}>`,
     embeds: [embed],
     allowedMentions: {
       parse: [],
       users: [],
-      roles: includeRoleMention ? [tesseraDailyMintConfig.alphaArmyRoleId] : [],
+      roles: [tesseraDailyMintConfig.alphaArmyRoleId],
     },
   };
 }
@@ -516,15 +628,16 @@ export function buildTesseraMintAnnouncement(
 export function buildTesseraDailyMessages(
   launchDate: string,
   projects: TesseraMintAnnouncement[],
+  mintId: number,
+  announcementText?: string | null,
 ): MessageCreateOptions[] {
-  return [...projects]
-    .sort((left, right) =>
-      left.project.name.localeCompare(right.project.name, undefined, { sensitivity: "base" }))
-    .map((mint, index) =>
-      buildTesseraMintAnnouncement(
-        { ...mint, launchDate: mint.launchDate || launchDate },
-        index === 0,
-      ));
+  if (!projects.length && !announcementText?.trim()) return [];
+  return [buildTesseraMintAnnouncement(
+    launchDate,
+    mintId,
+    projects.map((mint) => ({ ...mint, launchDate: mint.launchDate || launchDate })),
+    announcementText,
+  )];
 }
 
 function footerMarker(mintId: number): string {
@@ -611,8 +724,9 @@ export class TesseraDailyMintTracker {
       const projects = mergeTesseraProjects(sources);
       await this.store.syncMints(this.guildId, date, projects);
       const mints = await this.store.listMints(this.guildId, date);
-      const state = await this.store.getPost(this.guildId, date);
+      let state = await this.store.getPost(this.guildId, date);
       if (!mints.length && !state?.messageIds.length) return;
+      state ??= await this.store.ensurePost(this.guildId, date);
       const pages = buildTesseraDailyMessages(
         date,
         mints.map((mint) => ({
@@ -620,6 +734,8 @@ export class TesseraDailyMintTracker {
           launchDate: mint.launchDate,
           project: mint.project,
         })),
+        state.mintId,
+        state.announcementText,
       );
       const hash = hashTesseraDailyMessages(pages);
       if (state?.payloadHash === hash && state.messageIds.length === pages.length) return;
@@ -652,8 +768,9 @@ function toTesseraMessage(message: Message): TesseraMessageLike {
   };
 }
 
-function isPostMarker(message: Message, mintId: number): boolean {
-  return message.embeds.some((embed) => embed.footer?.text === footerMarker(mintId));
+function isPostMarker(message: Message, mintId: number, expectedTitle: string): boolean {
+  return message.embeds.some((embed) =>
+    embed.title === expectedTitle && embed.footer?.text === footerMarker(mintId));
 }
 
 async function fetchRecentSourceMessages(channel: TextChannel): Promise<Message[]> {
@@ -746,66 +863,84 @@ export async function startTesseraDailyMints(
     const history = await destinationChannel.messages.fetch({ limit: 100 });
     const messages = [...history.values()];
     const ids = [...(previous?.messageIds ?? [])];
-    const state: TesseraDailyPostState = previous ?? {
-      messageIds: [],
-      payloadHash: "",
-      rolePingedAt: null,
-    };
+    const state = previous ?? await store.ensurePost(guildId, date);
     await store.savePost(guildId, date, state);
 
-    for (let index = 0; index < pages.length; index++) {
-      const page = pages[index]!;
-      const footer = page.embeds?.[0] && "toJSON" in page.embeds[0]
-        ? page.embeds[0].toJSON().footer?.text
-        : undefined;
-      const mintId = Number(footer?.match(/Mint ID: (\d+)$/)?.[1]);
-      if (!Number.isSafeInteger(mintId) || mintId < 1) {
-        throw new Error("Tessera announcement is missing its persistent Mint ID.");
-      }
-      const mintRecord = await store.getMint(guildId, mintId);
-      if (!mintRecord) throw new Error(`Tessera Mint ID ${mintId} is no longer stored.`);
-      let existing: Message | undefined;
-      const storedId = mintRecord.announcementMessageId ?? ids[index];
-      if (storedId) {
+    if (!pages.length) {
+      for (const oldId of ids) {
         try {
-          existing = await destinationChannel.messages.fetch(storedId);
+          const oldMessage = await destinationChannel.messages.fetch(oldId);
+          if (oldMessage.author.id === client.user?.id) await oldMessage.delete();
         } catch {
-          existing = undefined;
+          // A manually removed bot message is already absent.
         }
       }
-      existing ??= messages.find((candidate) => isPostMarker(candidate, mintId));
-
-      if (existing) {
-        await existing.edit({
-          content: page.content,
-          embeds: page.embeds,
-          allowedMentions: { parse: [], users: [], roles: [] },
-        });
-        ids[index] = existing.id;
-        if (index === 0 && !state.rolePingedAt) state.rolePingedAt = new Date();
-      } else {
-        const shouldPing = index === 0 && !state.rolePingedAt;
-        const options: MessageCreateOptions = {
-          ...page,
-          allowedMentions: shouldPing
-            ? page.allowedMentions
-            : { parse: [], users: [], roles: [] },
-          nonce: createHash("sha256")
-            .update(`${guildId}:tessera-mint:${mintId}`)
-            .digest("hex")
-            .slice(0, 24),
-          enforceNonce: true,
-        };
-        const sent = await destinationChannel.send(options);
-        ids[index] = sent.id;
-        if (shouldPing) state.rolePingedAt = new Date();
-      }
-      state.messageIds = ids.slice(0, index + 1);
+      state.messageIds = [];
+      state.payloadHash = hashTesseraDailyMessages(pages);
       await store.savePost(guildId, date, state);
-      await store.setMintAnnouncementMessageId(guildId, mintId, ids[index]!);
+      return;
     }
 
-    for (const extraId of ids.slice(pages.length)) {
+    if (pages.length !== 1) {
+      throw new Error("Tessera daily mints must be published in exactly one message.");
+    }
+    const page = pages[0]!;
+    const mintId = state.mintId;
+    if (!Number.isSafeInteger(mintId) || mintId < 1) {
+      throw new Error("Tessera announcement is missing its persistent daily Mint ID.");
+    }
+    let existing: Message | undefined;
+    const storedId = ids[0];
+    if (storedId) {
+      try {
+        existing = await destinationChannel.messages.fetch(storedId);
+      } catch {
+        existing = undefined;
+      }
+    }
+    const expectedTitle = `Project Launches for ${formatDiscordDate(date)}`;
+    existing ??= messages.find((candidate) => isPostMarker(candidate, mintId, expectedTitle));
+    const legacyDailyMessages = messages
+      .filter((candidate) =>
+        candidate.author.id === client.user?.id &&
+        candidate.embeds.some((embed) =>
+          embed.title === expectedTitle &&
+          /^AlphaCollective Daily Mints • Mint ID: \d+$/.test(embed.footer?.text ?? "")))
+      .sort((left, right) => left.createdTimestamp - right.createdTimestamp);
+    existing ??= legacyDailyMessages[0];
+
+    let messageId: string;
+    if (existing) {
+      await existing.edit({
+        content: page.content,
+        embeds: page.embeds,
+        allowedMentions: { parse: [], users: [], roles: [] },
+      });
+      messageId = existing.id;
+      if (!state.rolePingedAt) state.rolePingedAt = new Date();
+    } else {
+      const options: MessageCreateOptions = {
+        ...page,
+        allowedMentions: state.rolePingedAt
+          ? { parse: [], users: [], roles: [] }
+          : page.allowedMentions,
+        nonce: createHash("sha256")
+          .update(`${guildId}:tessera-daily-mint:${mintId}`)
+          .digest("hex")
+          .slice(0, 24),
+        enforceNonce: true,
+      };
+      const sent = await destinationChannel.send(options);
+      messageId = sent.id;
+      if (!state.rolePingedAt) state.rolePingedAt = new Date();
+    }
+
+    const obsoleteMessageIds = new Set([
+      ...ids,
+      ...legacyDailyMessages.map((candidate) => candidate.id),
+    ]);
+    obsoleteMessageIds.delete(messageId);
+    for (const extraId of obsoleteMessageIds) {
       try {
         const extra = await destinationChannel.messages.fetch(extraId);
         if (extra.author.id === client.user?.id) await extra.delete();
@@ -813,9 +948,11 @@ export async function startTesseraDailyMints(
         // A manually removed bot message is already absent; keep reconciliation moving.
       }
     }
-    state.messageIds = ids.slice(0, pages.length);
+    state.messageIds = [messageId];
     state.payloadHash = hashTesseraDailyMessages(pages);
     await store.savePost(guildId, date, state);
+    const firstMint = (await store.listMints(guildId, date))[0];
+    if (firstMint) await store.setMintAnnouncementMessageId(guildId, firstMint.mintId, messageId);
   };
 
   const tracker = new TesseraDailyMintTracker(guildId, store, publisher);
