@@ -9,11 +9,18 @@ import {
   TextInputStyle,
 } from "discord.js";
 import type { AlphaMarketplaceItem } from "@workspace/db";
-import type { listMarketplaceItemBuyers } from "./marketplace-service";
+import type {
+  listMarketplaceItemBuyers,
+  listMarketplaceItemWallets,
+} from "./marketplace-service";
 
 type MarketplaceBuyer = Awaited<ReturnType<typeof listMarketplaceItemBuyers>>[number];
+type MarketplaceBuyerWallet = Awaited<
+  ReturnType<typeof listMarketplaceItemWallets>
+>[number];
 
 export const marketplaceButtonPrefix = "alpha-marketplace";
+const marketplaceWalletsPageSize = 10;
 
 export function buildMarketplaceHeaderEmbed() {
   return new EmbedBuilder()
@@ -68,6 +75,10 @@ export function buildMarketplaceItemComponents(item: AlphaMarketplaceItem) {
         .setCustomId(`${marketplaceButtonPrefix}:buyers:${item.id}`)
         .setLabel("🛍️ Buyers")
         .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:wallets:${item.id}`)
+        .setLabel("💼 Wallets")
+        .setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
@@ -95,6 +106,62 @@ export function buildPrivateMarketplaceBuyersReply(
 ) {
   return {
     content: formatMarketplaceBuyers(itemName, purchases),
+    flags: MessageFlags.Ephemeral as const,
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+export function buildPrivateMarketplaceWalletsReply(
+  itemId: number,
+  itemName: string,
+  wallets: MarketplaceBuyerWallet[],
+  requestedPage = 1,
+) {
+  const pageCount = Math.max(1, Math.ceil(wallets.length / marketplaceWalletsPageSize));
+  const page = Math.max(1, Math.min(pageCount, Math.floor(requestedPage)));
+  const first = (page - 1) * marketplaceWalletsPageSize;
+  const selectedWallets = wallets.slice(first, first + marketplaceWalletsPageSize);
+  const name = escapeMarkdown(itemName.replace(/\s+/g, " ").trim().slice(0, 100));
+  const details = selectedWallets.length
+    ? selectedWallets
+        .map(
+          (wallet) =>
+            `<@${wallet.userId}> • "\`${escapeInlineCode(wallet.address)}\`"`,
+        )
+        .join("\n")
+    : "No buyer wallets recorded yet.";
+  const components =
+    pageCount > 1
+      ? [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(
+                `${marketplaceButtonPrefix}:wallets-page:${itemId}:${page - 1}`,
+              )
+              .setLabel("‹")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(page <= 1),
+            new ButtonBuilder()
+              .setCustomId(
+                `${marketplaceButtonPrefix}:wallets-page:${itemId}:${page}`,
+              )
+              .setLabel(`${page}/${pageCount}`)
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(true),
+            new ButtonBuilder()
+              .setCustomId(
+                `${marketplaceButtonPrefix}:wallets-page:${itemId}:${page + 1}`,
+              )
+              .setLabel("›")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(page >= pageCount),
+          ),
+        ]
+      : [];
+
+  return {
+    content: `${name} — Buyer Wallets\n\n${details}`,
+    components,
     flags: MessageFlags.Ephemeral as const,
     allowedMentions: { parse: [] as const },
   };
@@ -183,19 +250,10 @@ export function buildConfirmPurchaseRows(checkoutId: string) {
   ];
 }
 
-export function buildPrivateMarketplaceWalletReply(
-  purchaseId: number,
-  userId: string,
-  network: string,
-  address: string,
-) {
-  return {
-    content: `Purchase #${purchaseId} · <@${userId}> · ${network}\n\`${address}\``,
-    flags: MessageFlags.Ephemeral as const,
-    allowedMentions: { parse: [] as const },
-  };
-}
-
 function escapeMarkdown(value: string) {
   return value.replace(/[\\*_~`|>]/g, "\\$&");
+}
+
+function escapeInlineCode(value: string) {
+  return value.replace(/[`\\]/g, "\\$&");
 }

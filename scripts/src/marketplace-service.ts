@@ -193,6 +193,22 @@ export async function getMarketplaceItem(
   return item;
 }
 
+export async function listMarketplaceItemsForRefresh(
+  guildId: string,
+  database: MarketplaceDatabase = db,
+) {
+  return database
+    .select()
+    .from(alphaMarketplaceItemsTable)
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        inArray(alphaMarketplaceItemsTable.status, ["active", "sold_out"]),
+      ),
+    )
+    .orderBy(alphaMarketplaceItemsTable.id);
+}
+
 export async function getMarketplaceCheckoutItem(
   guildId: string,
   checkoutId: string,
@@ -531,6 +547,46 @@ export async function listMarketplaceItemBuyers(
     )
     .orderBy(desc(alphaMarketplacePurchasesTable.createdAt), desc(alphaMarketplacePurchasesTable.id))
     .limit(Math.max(1, Math.min(10, Math.floor(limit))));
+}
+
+export async function listMarketplaceItemWallets(
+  guildId: string,
+  itemId: number,
+  database: MarketplaceDatabase = db,
+) {
+  const purchases = await database
+    .select({
+      checkoutId: alphaMarketplacePurchasesTable.checkoutId,
+      userId: alphaMarketplacePurchasesTable.userId,
+      walletCiphertext: alphaMarketplacePurchasesTable.walletCiphertext,
+      createdAt: alphaMarketplacePurchasesTable.createdAt,
+    })
+    .from(alphaMarketplacePurchasesTable)
+    .where(
+      and(
+        eq(alphaMarketplacePurchasesTable.guildId, guildId),
+        eq(alphaMarketplacePurchasesTable.itemId, itemId),
+      ),
+    )
+    .orderBy(
+      desc(alphaMarketplacePurchasesTable.createdAt),
+      desc(alphaMarketplacePurchasesTable.id),
+    );
+
+  return purchases.map((purchase) => {
+    const wallet = decryptAuctionWallet(
+      purchase.walletCiphertext,
+      marketplaceWalletContext(guildId, purchase.checkoutId, purchase.userId),
+    );
+    if (!wallet.address.trim()) {
+      throw new MarketplaceError("A successful purchase has no readable wallet address.");
+    }
+    return {
+      userId: purchase.userId,
+      address: wallet.address,
+      createdAt: purchase.createdAt,
+    };
+  });
 }
 
 export async function getMarketplacePurchase(

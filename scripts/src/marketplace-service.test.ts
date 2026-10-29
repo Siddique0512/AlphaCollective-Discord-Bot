@@ -15,6 +15,7 @@ import {
   getMarketplaceSettings,
   getMarketplacePurchaseWallet,
   listMarketplaceItemBuyers,
+  listMarketplaceItemWallets,
   setMarketplaceRoleStatus,
   saveMarketplaceSettings,
 } from "./marketplace-service";
@@ -298,6 +299,16 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       assert.equal(buyers[5]?.userId, "buyer-0");
       assert.equal(buyers.some((buyer) => buyer.userId === "other-project-buyer"), false);
       assert.equal(buyers.some((buyer) => buyer.userId === "pending-only-buyer"), false);
+      const wallets = await listMarketplaceItemWallets(
+        "isolated-market",
+        item.id,
+        databases[0]!,
+      );
+      assert.equal(wallets.length, 6);
+      assert.equal(wallets[0]?.userId, "buyer-5");
+      assert.equal(wallets[0]?.address, testWallet.address);
+      assert.equal(wallets.some((wallet) => wallet.userId === "other-project-buyer"), false);
+      assert.equal(wallets.some((wallet) => wallet.userId === "pending-only-buyer"), false);
 
       const otherBuyers = await listMarketplaceItemBuyers(
         "isolated-market",
@@ -306,6 +317,15 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
         databases[0]!,
       );
       assert.deepEqual(otherBuyers.map((buyer) => buyer.userId), ["other-project-buyer"]);
+      const otherWallets = await listMarketplaceItemWallets(
+        "isolated-market",
+        otherItem.id,
+        databases[0]!,
+      );
+      assert.deepEqual(
+        otherWallets.map(({ userId, address }) => ({ userId, address })),
+        [{ userId: "other-project-buyer", address: testWallet.address }],
+      );
     });
 
     await t.test("expired checkouts cannot be paid and are marked expired", async () => {

@@ -88,29 +88,5 @@ export function marketplaceCommand() {
             )
         ),
     )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("wallet")
-        .setDescription("Privately view a buyer's wallet address.")
-        .addIntegerOption((option) =>
-          option
-            .setName("purchase_id")
-            .setDescription("Purchase record ID")
-            .setMinValue(1)
-            .setRequired(true),
-        ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("retry_role")
-        .setDescription("Retry a failed marketplace role assignment.")
-        .addIntegerOption((option) =>
-          option
-            .setName("purchase_id")
-            .setDescription("Purchase record ID")
-            .setMinValue(1)
-            .setRequired(true),
-        ),
-    )
     .toJSON();
 }

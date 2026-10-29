@@ -826,7 +826,7 @@ async function main() {
   }
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
-  stopMarketplaceMaintenance = startMarketplaceMaintenance(logger);
+  stopMarketplaceMaintenance = startMarketplaceMaintenance(client, guildId, logger);
   // Optional provider failures must not take balances, auctions, or raids offline.
   try {
     stopMintAlerts = await startMintAlerts(client, pool, guildId, logger);

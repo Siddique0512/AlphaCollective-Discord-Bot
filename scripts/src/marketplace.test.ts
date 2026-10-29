@@ -6,8 +6,10 @@ import { marketplaceCommand } from "./marketplace-command";
 import {
   canMarketplaceBotAssignRole,
   handleMarketplaceBuyersButton,
+  handleMarketplaceWalletsButton,
   hasMarketplaceStaffPermission,
   marketplaceSetupErrorMessage,
+  refreshMarketplaceListingsOnStartup,
   updateMarketplaceListingMessage,
 } from "./marketplace-discord";
 import {
@@ -22,7 +24,7 @@ import {
   buildMarketplaceItemComponents,
   buildMarketplaceItemEmbed,
   buildPrivateMarketplaceBuyersReply,
-  buildPrivateMarketplaceWalletReply,
+  buildPrivateMarketplaceWalletsReply,
   formatMarketplaceBuyers,
 } from "./marketplace-view";
 
@@ -109,16 +111,29 @@ test("role gate and staff authorization use server-side membership and Manage Se
   );
 });
 
-test("private wallet view is ephemeral and wallet details never enter public embeds", () => {
-  const reply = buildPrivateMarketplaceWalletReply(
-    52,
-    "buyer-123",
-    "evm",
-    "0x0000000000000000000000000000000000000001",
-  );
+test("Wallets view is private, copyable, limited per page, and absent from public views", () => {
+  const wallets = Array.from({ length: 12 }, (_, index) => ({
+    userId: `10000000000000000${index}`,
+    address: `0x${String(index + 1).padStart(40, "0")}`,
+    createdAt: new Date(Date.UTC(2026, 0, 12 - index)),
+  }));
+  const reply = buildPrivateMarketplaceWalletsReply(5, "Thebeaksart", wallets);
   assert.equal(reply.flags, MessageFlags.Ephemeral);
-  assert.match(reply.content, /0x0000000000000000000000000000000000000001/);
+  assert.match(
+    reply.content,
+    /^Thebeaksart — Buyer Wallets\n\n<@100000000000000000> • "\`0x0000000000000000000000000000000000000001\`"/,
+  );
+  assert.equal((reply.content.match(/ • "/g) ?? []).length, 10);
   assert.deepEqual(reply.allowedMentions.parse, []);
+  assert.equal(reply.components.length, 1);
+  const pagination = reply.components[0]!.toJSON().components;
+  assert.equal(pagination[0]?.disabled, true);
+  assert.equal(pagination[2]?.disabled, false);
+  assert.match("custom_id" in pagination[2]! ? pagination[2].custom_id : "", /:wallets-page:5:2$/);
+  assert.equal(
+    buildPrivateMarketplaceWalletsReply(5, "Thebeaksart", []).content,
+    "Thebeaksart — Buyer Wallets\n\nNo buyer wallets recorded yet.",
+  );
 
   const item = {
     id: 1,
@@ -140,7 +155,7 @@ test("private wallet view is ephemeral and wallet details never enter public emb
     updatedAt: new Date(),
   } as const;
   const listing = buildMarketplaceItemEmbed(item).toJSON();
-  assert.equal(JSON.stringify(listing).includes("0x0000000000000000000000000000000000000001"), false);
+  assert.equal(JSON.stringify(listing).includes(wallets[0]!.address), false);
   assert.equal(buildMarketplaceItemComponents(item).length, 1);
   const soldOutComponents = buildMarketplaceItemComponents({ ...item, quantity: 0, status: "sold_out" });
   assert.equal(soldOutComponents.length, 1);
@@ -154,11 +169,22 @@ test("private wallet view is ephemeral and wallet details never enter public emb
   const buttons = buildMarketplaceItemComponents(item)[0]!.toJSON().components;
   assert.deepEqual(
     buttons.map((button) => ("label" in button ? button.label : "")),
-    ["🛒 Buy Item", "🛍️ Buyers"],
+    ["🛒 Buy Item", "🛍️ Buyers", "💼 Wallets"],
   );
   const buyersButton = buttons[1];
   assert.ok(buyersButton && "custom_id" in buyersButton);
   assert.match(buyersButton.custom_id, /:buyers:1$/);
+  const walletsButton = buttons[2];
+  assert.ok(walletsButton && "custom_id" in walletsButton);
+  assert.match(walletsButton.custom_id, /:wallets:1$/);
+  assert.doesNotMatch(
+    buildPrivateMarketplaceBuyersReply("Thebeaksart", [{
+      userId: "buyer",
+      totalPrice: 10,
+      createdAt: new Date(),
+    }]).content,
+    /0x[a-f0-9]{40}/i,
+  );
 });
 
 test("marketplace header has no global buyer history and listings keep sold-out status", () => {
@@ -183,6 +209,83 @@ test("marketplace header has no global buyer history and listings keep sold-out 
     createdAt: new Date(),
     updatedAt: new Date(),
   }).toJSON().description ?? "", /Sold Out/);
+});
+
+test("startup refresh updates existing listing buttons and removes old global buyer text", async () => {
+  const item = {
+    id: 4,
+    guildId: "guild-1",
+    name: "Legacy Item",
+    description: null,
+    price: 20,
+    quantity: 1,
+    awardRoleId: null,
+    chain: null,
+    roleGateId: null,
+    maxPerMember: 1,
+    captchaHash: null,
+    channelId: "market-channel",
+    messageId: "listing-message",
+    status: "active",
+    createdBy: "staff",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as NonNullable<
+    Awaited<ReturnType<typeof import("./marketplace-service").getMarketplaceItem>>
+  >;
+  const settings = {
+    channelId: "market-channel",
+    headerMessageId: "header-message",
+  } as NonNullable<
+    Awaited<ReturnType<typeof import("./marketplace-service").getMarketplaceSettings>>
+  >;
+  const edits: Array<{ messageId: string; payload: unknown }> = [];
+  const channel = {
+    isTextBased: () => true,
+    messages: {
+      fetch: async (messageId: string) => ({
+        edit: async (payload: unknown) => {
+          edits.push({ messageId, payload });
+        },
+      }),
+    },
+  };
+  const client = {
+    channels: {
+      fetch: async (channelId: string) => {
+        assert.ok(channelId === "market-channel");
+        return channel;
+      },
+    },
+  } as unknown as Parameters<typeof refreshMarketplaceListingsOnStartup>[0];
+  await refreshMarketplaceListingsOnStartup(
+    client,
+    "guild-1",
+    { warn() {} } as unknown as Parameters<typeof refreshMarketplaceListingsOnStartup>[2],
+    {
+      listItems: async (guildId) => {
+        assert.equal(guildId, "guild-1");
+        return [item];
+      },
+      getSettings: async (guildId) => {
+        assert.equal(guildId, "guild-1");
+        return settings;
+      },
+    },
+  );
+
+  assert.deepEqual(edits.map((edit) => edit.messageId), ["listing-message", "header-message"]);
+  const listingUpdate = edits[0]!.payload as {
+    components: Array<{ toJSON: () => { components: Array<{ label?: string }> } }>;
+  };
+  assert.deepEqual(
+    listingUpdate.components[0]?.toJSON().components.map((button) => button.label),
+    ["🛒 Buy Item", "🛍️ Buyers", "💼 Wallets"],
+  );
+  const headerUpdate = edits[1]!.payload as {
+    embeds: Array<{ toJSON: () => { description?: string } }>;
+  };
+  assert.doesNotMatch(headerUpdate.embeds[0]!.toJSON().description ?? "", /Recent Buyers/);
 });
 
 test("private Buyers view shows ten newest purchases for only the selected item", () => {
@@ -246,6 +349,50 @@ test("Buyers button acknowledges privately and queries ten purchases for its ite
   assert.doesNotMatch(JSON.stringify(replyCalls[0]), /wallet|0x[a-f0-9]{40}/i);
 });
 
+test("Wallets button privately queries only the selected item and does not expose data publicly", async () => {
+  const deferCalls: unknown[] = [];
+  const replyCalls: unknown[] = [];
+  let queriedGuild = "";
+  let queriedItem = 0;
+  const interaction = {
+    deferReply: async (payload: unknown) => { deferCalls.push(payload); },
+    editReply: async (payload: unknown) => { replyCalls.push(payload); },
+  } as unknown as Parameters<typeof handleMarketplaceWalletsButton>[0];
+  const mockItem = { id: 9 } as NonNullable<
+    Awaited<ReturnType<typeof import("./marketplace-service").getMarketplaceItem>>
+  >;
+  await handleMarketplaceWalletsButton(
+    interaction,
+    "guild-1",
+    9,
+    { warn() {} } as unknown as Parameters<typeof handleMarketplaceWalletsButton>[3],
+    {
+      getItem: async (guildId, itemId) => {
+        assert.equal(guildId, "guild-1");
+        assert.equal(itemId, 9);
+        return { ...mockItem, name: "Thebeaksart" };
+      },
+      listWallets: async (guildId, itemId) => {
+        queriedGuild = guildId;
+        queriedItem = itemId;
+        return [{
+          userId: "123456789012345678",
+          address: "0x0000000000000000000000000000000000000009",
+          createdAt: new Date(),
+        }];
+      },
+    },
+  );
+  assert.deepEqual(deferCalls, [{ flags: MessageFlags.Ephemeral }]);
+  assert.equal(queriedGuild, "guild-1");
+  assert.equal(queriedItem, 9);
+  assert.match(
+    (replyCalls[0] as { content: string }).content,
+    /Thebeaksart — Buyer Wallets\n\n<@123456789012345678> • "\`0x0000000000000000000000000000000000000009\`"/,
+  );
+  assert.deepEqual((replyCalls[0] as { allowedMentions: { parse: string[] } }).allowedMentions.parse, []);
+});
+
 test("chain mapping and private purchase form ask only for wallet and quantity, no CAPTCHA", () => {
   assert.equal(toWalletNetwork("ETH"), "evm");
   assert.equal(toWalletNetwork("SOL"), "solana");
@@ -276,8 +423,9 @@ test("marketplace command is staff scoped and add-item options contain no CAPTCH
   assert.ok(addItem && "options" in addItem);
   assert.equal(addItem.options?.some((option) => option.name.includes("captcha")), false);
   assert.equal(names?.includes("buyers"), false);
-  assert.ok(names?.includes("wallet"));
-  assert.ok(names?.includes("retry_role"));
+  assert.equal(names?.includes("wallet"), false);
+  assert.equal(names?.includes("wallets"), false);
+  assert.equal(names?.includes("retry_role"), false);
   const setupOption = command.options?.find((option) => option.name === "setup");
   assert.ok(setupOption && "options" in setupOption);
   assert.equal(setupOption.options?.[0]?.required, true);
