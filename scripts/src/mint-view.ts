@@ -4,14 +4,6 @@ import { embedBorderColor } from "./embed-theme";
 import { mintRoleId, type MintAlert, type MintWalletClassification } from "./mint-provider";
 import { walletExplorer } from "./mint-policy";
 
-function utcTimestamp(seconds: number): string | undefined {
-  const date = new Date(seconds * 1000);
-  if (!Number.isFinite(date.getTime())) return;
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  const hourMinute = date.toISOString().slice(11, 16);
-  return `${day} - ${hourMinute}`;
-}
-
 function walletLine(
   chain: string,
   address: string,
@@ -23,19 +15,31 @@ function walletLine(
   const label = classification === "Degen" || classification === "Sniper"
     ? classification : "Wallet";
   // The full address exists only in the clickable explorer destination.
-  return `${label} - [${shortened}](${explorer})`;
+  return `\`${label}\` - [${shortened}](${explorer})`;
 }
 
 function walletCoverage(alert: MintAlert): string {
-  const fallback = { start: alert.timestamp, end: alert.timestamp };
   const window = alert.observationWindow;
   const validWindow = window && Number.isSafeInteger(window.start) &&
     Number.isSafeInteger(window.end) && window.start >= 0 &&
-    window.end >= window.start ? window : fallback;
-  const start = utcTimestamp(validWindow.start);
-  const end = utcTimestamp(validWindow.end);
-  if (!start || !end) return "Observed window unavailable";
-  return `Observed across "${start}" → "${end}" UTC`;
+    window.end >= window.start ? window : undefined;
+  if (!validWindow) return "Unavailable";
+  const hours = Math.floor((validWindow.end - validWindow.start) / 3600);
+  return `${hours}h`;
+}
+
+function unverifiedMintLink(alert: MintAlert): string | undefined {
+  if (!alert.mintUrl) return;
+  try {
+    const url = new URL(alert.mintUrl);
+    if (url.protocol !== "https:" || url.username || url.password) return;
+    const hostname = url.hostname.toLowerCase();
+    if (hostname === "opensea.io" || hostname.endsWith(".opensea.io")) return;
+    const markdownUrl = url.href.replaceAll("(", "%28").replaceAll(")", "%29");
+    return `⚠️ [Mint Link](${markdownUrl}) *unverified - confirm via the project's official channels before minting*`;
+  } catch {
+    return;
+  }
 }
 
 function floorPrice(alert: MintAlert): string {
@@ -80,16 +84,15 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     walletLines.push(line);
     if (walletLines.length >= Math.min(PREFERRED_WALLET_COUNT, MAX_WALLET_COUNT)) break;
   }
+  const mintWarning = unverifiedMintLink(alert);
   const description = [
     [
       "**Mint Wallets**",
       walletLines.length ? walletLines.join("\n") :
         alert.wallets.length ? "Wallet details unavailable." : "No wallets detected in this alert.",
     ].join("\n"),
-    [
-      "**⏱️ Wallet Coverage**",
-      walletCoverage(alert),
-    ].join("\n"),
+    `**⏱️ Wallet Coverage:** ${walletCoverage(alert)}`,
+    ...(mintWarning ? [mintWarning] : []),
     `**🔥 ${escapeMarkdown(insight(alert))}**`,
     [
       "**💰 Floor Price**",
