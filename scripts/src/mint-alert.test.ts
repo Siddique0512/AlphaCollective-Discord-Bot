@@ -131,6 +131,12 @@ test("verified OpenSea mint, five offers, and five percent active listings quali
   assert.equal(result?.mintUrl, "https://opensea.io/collection/example/mint");
   assert.equal(result?.progress, "25 / 100 (25%)");
 });
+test("mint alerts carry the actual earliest and latest event timestamps for wallet coverage", async () => {
+  const earlier = { ...event, timestamp: 900 };
+  const later = { ...event, timestamp: 950, wallet: `0x${"c".repeat(40)}` };
+  const result = await providerFixture().provider.enrich([later, earlier]);
+  assert.deepEqual(result?.observationWindow, { start: 900, end: 950 });
+});
 test("exactly three active offers qualify; fewer than three do not", async () => {
   const exactlyThree = await providerFixture({ offers: offers.slice(0, 3) }).provider.enrich([event]);
   assert.equal(exactlyThree?.activeOffers, 3);
@@ -256,15 +262,21 @@ test("provider errors disclose only status, not API keys or remote error bodies"
   await assert.rejects(providerFixture({ fail: 429 }).provider.enrich([event]),
     (error: unknown) => error instanceof OpenSeaError && error.message === "OpenSea HTTP 429");
 });
-test("embed uses near-black, contains actual wallets, and allows exactly one role ping", () => {
-  const message = buildMintAlert(alert);
+test("embed uses near-black, abbreviated linked wallets, and allows exactly one role ping", () => {
+  const secondWallet = `0x${"c".repeat(40)}`;
+  const message = buildMintAlert({ ...alert, wallets: [wallet, secondWallet],
+    observationWindow: { start: 900, end: 950 }, floor: "0.000359 ETH",
+    progress: "25 / 100 (25%)" });
   assert.equal(message.content, `<@&${mintRoleId}>`);
   assert.deepEqual(message.allowedMentions?.parse, []);
   assert.deepEqual(message.allowedMentions?.roles, [mintRoleId]);
   const embed = JSON.parse(JSON.stringify(message.embeds?.[0]));
   assert.equal(embed.color, 0x111111);
-  assert.ok(JSON.stringify(embed).includes(wallet));
-  assert.ok(!embed.fields.some((field: { name: string }) => field.name.includes("Grade")));
+  assert.ok(embed.description.includes(`[\`0xbbbb.....bbbbbbbb\`](https://explorer.inkonchain.com/address/${wallet})`));
+  assert.ok(embed.description.includes(`[\`0xcccc.....cccccccc\`](https://explorer.inkonchain.com/address/${secondWallet})`));
+  const visibleDescription = embed.description.replace(/\]\(https:\/\/[^)]+\)/g, "]");
+  assert.ok(!visibleDescription.includes(wallet));
+  assert.ok(!visibleDescription.includes(secondWallet));
   const row = JSON.parse(JSON.stringify(message.components?.[0]));
   assert.deepEqual(row.components.map((button: { label: string }) => button.label), ["OpenSea"]);
 });
@@ -276,39 +288,86 @@ test("all available destinations produce link buttons without interaction callba
     ["Mint Now", "OpenSea", "X / Twitter"]);
   assert.ok(row.components.every((button: { style: number; custom_id?: string }) =>
     button.style === 5 && !button.custom_id));
+  assert.deepEqual(row.components.map((button: { url: string }) => button.url),
+    ["https://opensea.io/mint/example", alert.openseaUrl, "https://x.com/example"]);
 });
 
-test("contract and verified listing data display; footer has no timestamp; wallet history stays honest", () => {
-  const embed = JSON.parse(JSON.stringify(buildMintAlert(alert).embeds?.[0]));
-  assert.ok(JSON.stringify(embed).includes(contract));
-  assert.ok(embed.fields.some((value: { name: string; value: string }) =>
-    value.name === "Verified active listings" && value.value.includes("5 / 100 NFTs (5%)")));
-  assert.ok(embed.fields.some((value: { name: string; value: string }) =>
-    value.name === "OpenSea offers" && value.value.includes("5 distinct active offers")));
-  assert.equal(embed.footer.text, "AlphaCollective · OpenSea data");
+test("mint embed has only the requested sections in order and removes safety/contract/score details", () => {
+  const walletHistory = { [wallet]: {
+    sourceUrl: "https://example.com/verified-history", trackingName: "Wallet One",
+    successfulMints: 3, profitableTrades: 2, winRate: 50, scamRugExposures: 1,
+  } };
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, floor: "0.000359 ETH",
+    progress: "25 / 100 (25%)", observationWindow: { start: 900, end: 950 },
+    walletHistory, quality: { score: 99, label: "OpenSea criteria met", components: [] } as never }).embeds?.[0]));
+  assert.equal(embed.title, "🔔 Example");
+  assert.equal(embed.description, [
+    "**Mint Wallets**",
+    `Wallet - [\`0xbbbb.....bbbbbbbb\`](https://explorer.inkonchain.com/address/${wallet})`,
+    "**⏱️ Wallet Coverage**",
+    "Observed across 1970-01-01 00:15:00 UTC → 1970-01-01 00:15:50 UTC",
+    "**🔥 OpenSea recorded 1 mint event**",
+    "**💰 Floor Price**",
+    "0.000359 ETH (≈ USD unavailable)",
+    "**🎟️ Mint Progress**",
+    "25 / 100 (25%)",
+    "**⛓️ Chain**",
+    "Ink",
+  ].join("\n"));
+  assert.equal(embed.fields, undefined);
+  assert.equal(embed.footer.text, "AlphaCollective · NFA & DYOR");
   assert.equal(embed.timestamp, undefined);
-  assert.ok(!embed.fields.some((value: { name: string }) => value.name.includes("Mint stage")));
-  const field = embed.fields.find((value: { name: string }) => value.name === "Wallet address");
-  assert.ok(field.value.includes(`https://explorer.inkonchain.com/address/${wallet}`));
-  assert.ok(field.value.includes("Insufficient wallet history"));
+  for (const forbidden of ["Collection contract", contract, "OpenSea offers", "Grade",
+    "99/100", "Successful mints", "Profitable trades", "Win rate", "Scam/rug exposures",
+    "financial advice", "Recent trading activity"]) {
+    assert.ok(!embed.description.includes(forbidden), `unexpected text: ${forbidden}`);
+  }
   assert.equal(walletExplorer("ethereum", wallet), `https://etherscan.io/address/${wallet}`);
   assert.equal(walletExplorer("robinhood", wallet), `https://robinhoodchain.blockscout.com/address/${wallet}`);
   assert.equal(walletExplorer("unknown", wallet), undefined);
   assert.equal(walletExplorer("ink", "invalid"), undefined);
 });
-test("sourced wallet history renders only present, valid metrics; missing metrics are not invented", () => {
-  const withHistory = { ...alert, walletHistory: { [wallet]: {
-    sourceUrl: "https://example.com/verified-history", trackingName: "Wallet One",
-    successfulMints: 3, profitableTrades: 2, winRate: 50, scamRugExposures: 1,
-  } } };
-  const serialized = JSON.stringify(buildMintAlert(withHistory));
-  for (const expected of ["Wallet One", "Successful mints: 3", "Profitable trades: 2",
-    "Win rate: 50%", "Scam/rug exposures: 1", "History source"]) assert.ok(serialized.includes(expected));
-  const invalid = JSON.stringify(buildMintAlert({ ...alert, walletHistory: { [wallet]: {
-    sourceUrl: "https://example.com/history", winRate: 120, successfulMints: -1,
-  } } }));
-  assert.ok(invalid.includes("Insufficient wallet history"));
-  assert.ok(!invalid.includes("Win rate"));
+test("wallets use the neutral label without transaction-level degen or sniper evidence", () => {
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, walletHistory: {
+    [wallet]: { sourceUrl: "https://example.com/history", successfulMints: 20,
+      profitableTrades: 10, winRate: 50 },
+  } }).embeds?.[0]));
+  assert.ok(embed.description.includes("Wallet -"));
+  assert.ok(!embed.description.includes("Degen"));
+  assert.ok(!embed.description.includes("Sniper"));
+});
+test("all detected wallets are included and each supported network gets its exact explorer and chain label", () => {
+  const wallets = Array.from({ length: 7 }, (_, index) =>
+    `0x${String(index + 1).repeat(40)}`);
+  const longList = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, wallets }).embeds?.[0]));
+  assert.equal((longList.description.match(/Wallet - \[/g) ?? []).length, wallets.length);
+  const networks = [
+    ["ethereum", "Ethereum", "https://etherscan.io/address/"],
+    ["robinhood", "Robinhood Chain", "https://robinhoodchain.blockscout.com/address/"],
+    ["ink", "Ink", "https://explorer.inkonchain.com/address/"],
+  ] as const;
+  for (const [chain, label, explorer] of networks) {
+    const embed = JSON.parse(JSON.stringify(buildMintAlert({
+      ...alert, chain, wallets: [wallet],
+    }).embeds?.[0]));
+    assert.ok(embed.description.endsWith(`**⛓️ Chain**\n${label}`));
+    assert.ok(embed.description.includes(`](${explorer}${wallet})`));
+  }
+});
+test("wallet lists that exceed Discord's hard embed limit fail visibly instead of silently truncating", () => {
+  const wallets = Array.from({ length: 80 }, (_, index) =>
+    `0x${String(index + 1).padStart(40, "0")}`);
+  assert.throws(() => buildMintAlert({ ...alert, wallets }),
+    /exceeds Discord's embed limit; refusing to omit wallet lines/);
+});
+test("missing floor, progress, timestamps, and wallets are stated as unavailable without invention", () => {
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, wallets: [],
+    timestamp: Number.MAX_SAFE_INTEGER }).embeds?.[0]));
+  assert.ok(embed.description.includes("No wallets detected in this alert."));
+  assert.ok(embed.description.includes("Observed window unavailable"));
+  assert.ok(embed.description.includes("Unavailable (no verified floor price)"));
+  assert.ok(embed.description.includes("Unavailable (verified mint progress unavailable)"));
+  assert.ok(embed.description.includes("≈ USD unavailable") === false);
 });
 test("missing, stale-window, low-volume and inactive statistics fail closed, regardless of lifetime volume", async () => {
   for (const stats of [

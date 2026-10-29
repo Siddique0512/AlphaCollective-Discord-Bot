@@ -1,62 +1,88 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
   escapeMarkdown, type MessageCreateOptions } from "discord.js";
 import { embedBorderColor } from "./embed-theme";
-import { httpsUrl, mintRoleId, type MintAlert } from "./mint-provider";
+import { mintRoleId, type MintAlert } from "./mint-provider";
 import { walletExplorer } from "./mint-policy";
 
-function walletDetails(alert: MintAlert, wallet: string): string {
-  const explorer = walletExplorer(alert.chain, wallet);
-  const address = explorer ? `[\`${wallet}\`](${explorer})` : `\`${wallet}\``;
-  const history = alert.walletHistory?.[wallet];
-  if (!history || !httpsUrl(history.sourceUrl)) return `${address}\nInsufficient wallet history`;
-  const lines: string[] = [];
-  if (history.trackingName) lines.push(`Tracking: ${escapeMarkdown(history.trackingName).slice(0, 100)}`);
-  for (const [label, value] of [
-    ["Successful mints", history.successfulMints],
-    ["Profitable trades", history.profitableTrades],
-    ["Scam/rug exposures", history.scamRugExposures],
-  ] as const) {
-    if (Number.isSafeInteger(value) && value! >= 0) lines.push(`${label}: ${value}`);
+function utcTimestamp(seconds: number): string | undefined {
+  const date = new Date(seconds * 1000);
+  if (!Number.isFinite(date.getTime())) return;
+  return date.toISOString().slice(0, 19).replace("T", " ") + " UTC";
+}
+
+function walletLine(chain: string, address: string): string | undefined {
+  const explorer = walletExplorer(chain, address);
+  if (!explorer) return;
+  const shortened = `${address.slice(0, 6)}.....${address.slice(-8)}`;
+  // The full address exists only in the clickable explorer destination.
+  return `Wallet - [\`${shortened}\`](${explorer})`;
+}
+
+function walletCoverage(alert: MintAlert): string {
+  const fallback = { start: alert.timestamp, end: alert.timestamp };
+  const window = alert.observationWindow;
+  const validWindow = window && Number.isSafeInteger(window.start) &&
+    Number.isSafeInteger(window.end) && window.start >= 0 &&
+    window.end >= window.start ? window : fallback;
+  const start = utcTimestamp(validWindow.start);
+  const end = utcTimestamp(validWindow.end);
+  if (!start || !end) return "Observed window unavailable";
+  return `Observed across ${start} → ${end}`;
+}
+
+function floorPrice(alert: MintAlert): string {
+  const match = alert.floor?.match(/^(\d+(?:\.\d+)?)\s+([A-Z0-9]{1,20})$/i);
+  if (!match) return "Unavailable (no verified floor price)";
+  // No verified ETH/USD quote is available in the existing alert data.
+  return `${escapeMarkdown(match[1]!)} ${escapeMarkdown(match[2]!)} (≈ USD unavailable)`;
+}
+
+function chainLabel(chain: string): string {
+  const labels: Record<string, string> = {
+    robinhood: "Robinhood Chain",
+    ethereum: "Ethereum",
+    ink: "Ink",
+  };
+  return escapeMarkdown(labels[chain] ?? chain);
+}
+
+function insight(alert: MintAlert): string {
+  if (Number.isSafeInteger(alert.observedMints) && alert.observedMints > 0) {
+    const noun = alert.observedMints === 1 ? "event" : "events";
+    const value = `OpenSea recorded ${alert.observedMints} mint ${noun}`;
+    if (value.length >= 20 && value.length <= 40) return value;
   }
-  if (typeof history.winRate === "number" && Number.isFinite(history.winRate) &&
-      history.winRate >= 0 && history.winRate <= 100) lines.push(`Win rate: ${history.winRate}%`);
-  if (lines.length === 0 || (lines.length === 1 && history.trackingName)) {
-    lines.push("Insufficient wallet history");
-  }
-  lines.push(`[History source](${httpsUrl(history.sourceUrl)})`);
-  return `${address}\n${lines.join("\n")}`;
+  return "OpenSea mint activity observed";
 }
 
 export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
+  const walletLines = [...new Set(alert.wallets)]
+    .map(wallet => walletLine(alert.chain, wallet))
+    .filter((line): line is string => !!line);
+  const description = [
+    "**Mint Wallets**",
+    walletLines.length ? walletLines.join("\n") :
+      alert.wallets.length ? "Wallet details unavailable." : "No wallets detected in this alert.",
+    "**⏱️ Wallet Coverage**",
+    walletCoverage(alert),
+    `**🔥 ${escapeMarkdown(insight(alert))}**`,
+    "**💰 Floor Price**",
+    floorPrice(alert),
+    "**🎟️ Mint Progress**",
+    escapeMarkdown(alert.progress ?? "Unavailable (verified mint progress unavailable)"),
+    "**⛓️ Chain**",
+    chainLabel(alert.chain),
+  ].join("\n");
+  if (description.length > 4096) {
+    throw new Error("Mint alert exceeds Discord's embed limit; refusing to omit wallet lines.");
+  }
+
   const embed = new EmbedBuilder().setColor(embedBorderColor)
     .setTitle(`🔔 ${escapeMarkdown(alert.name).slice(0, 230)}`)
     .setURL(alert.openseaUrl)
-    .setDescription("**NFT Mint Activity Detected**\nLive observations from OpenSea. Not a safety rating or financial advice.")
-    .addFields(
-      { name: "⛓ Network", value: escapeMarkdown(alert.chain), inline: true },
-       { name: "Collection contract", value: `\`${alert.contract}\``, inline: true },
-      { name: "👛 Observed activity", value: `${alert.wallets.length} wallet(s) · ${alert.observedMints} mint event(s) in this batch`, inline: true },
-       { name: "OpenSea offers", value: `${alert.activeOffers} distinct active offers verified · 5–10 preferred, 3 minimum` },
-       { name: "Verified active listings", value: `${alert.activeListings} / ${alert.totalSupply} NFTs (${alert.listingPercent}%)` },
-    )
-     .setFooter({ text: "AlphaCollective · OpenSea data" });
-  for (const wallet of alert.wallets.slice(0, 5)) {
-    embed.addFields({ name: "Wallet address", value: walletDetails(alert, wallet) });
-  }
-  if (alert.activity) embed.addFields({ name: "Recent trading activity",
-    value: `${alert.activity.window === "one_hour" ? "1h" : "24h"} · ${alert.activity.sales} sales · ${alert.activity.volume} ${escapeMarkdown(alert.activity.symbol)}` });
-  if (alert.logoUrl) embed.setThumbnail(alert.logoUrl);
-  if (alert.quality) embed.addFields({ name: "Opportunity score",
-    value: `**${alert.quality.score}/100 · ${alert.quality.label}**\n` +
-      alert.quality.components.filter(item => item.check !== "Mint start age").map(item => {
-        const points = item.status === "pass" ? `${item.points}/${item.maximum}` :
-          item.status === "unknown" ? `Unverified · 0/${item.maximum}` : `Failed · 0/${item.maximum}`;
-        return item.maximum === 0 ? `${item.check}: ${item.status === "pass" ? "Passed" : "Not passed"}` :
-          `${item.check}: ${points}`;
-      }).join(" · ") +
-      "\nAutomated screening only; not a guarantee against scams." });
-  if (alert.floor) embed.addFields({ name: "Floor price", value: escapeMarkdown(alert.floor), inline: true });
-  if (alert.progress) embed.addFields({ name: "Mint progress", value: alert.progress, inline: true });
+    .setDescription(description)
+    .setFooter({ text: "AlphaCollective · NFA & DYOR" });
+
   const buttons = new ActionRowBuilder<ButtonBuilder>();
   if (alert.mintUrl) buttons.addComponents(new ButtonBuilder()
     .setLabel("Mint Now").setURL(alert.mintUrl).setStyle(ButtonStyle.Link));

@@ -84,6 +84,7 @@ export function parseMintEvent(value: unknown): MintEvent | undefined {
 }
 export interface MintAlert {
   chain: string; slug: string; contract: string; name: string; timestamp: number;
+  observationWindow?: { start: number; end: number };
   wallets: string[]; observedMints: number; activeOffers: number;
   activeListings: number; totalSupply: number; listingPercent: number;
   openseaUrl: string; mintUrl?: string; twitterUrl?: string; logoUrl?: string;
@@ -279,6 +280,10 @@ export class OpenSeaMintProvider {
     }
     const alert: MintAlert = { chain: event.chain, slug: event.slug,
       contract: event.contract, name, timestamp: Math.max(...events.map(e => e.timestamp)),
+      observationWindow: {
+        start: Math.min(...events.map(e => e.timestamp)),
+        end: Math.max(...events.map(e => e.timestamp)),
+      },
       wallets: [...new Set(events.map(e => e.wallet))], observedMints: events.length,
       activeOffers, activeListings, totalSupply, listingPercent,
       openseaUrl, logoUrl: httpsUrl(collection.image_url),

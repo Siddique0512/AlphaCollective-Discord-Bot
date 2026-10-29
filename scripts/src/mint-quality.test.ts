@@ -44,8 +44,9 @@ test("transparent component weights sum to 100 and fully verified evidence passe
   assert.equal(result.components.reduce((sum, c) => sum + c.maximum, 0), 100);
   requireQualityPass({ ...alert, quality: result });
   const embed = JSON.stringify(buildMintAlert({ ...alert, quality: result }));
-  assert.ok(embed.includes("100/100"));
-  assert.ok(embed.includes("not a guarantee"));
+  assert.ok(!embed.includes("100/100"));
+  assert.ok(!embed.includes("OpenSea criteria met"));
+  assert.ok(!embed.includes("not a guarantee"));
   assert.ok(!embed.includes("Mint start age"));
   assert.ok(!embed.includes("timestamp"));
 });
