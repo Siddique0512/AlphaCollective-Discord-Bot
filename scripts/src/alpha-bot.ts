@@ -81,6 +81,15 @@ import {
   registerMarketplaceCommand,
   startMarketplaceMaintenance,
 } from "./marketplace-discord";
+import {
+  collectWalletPrefix,
+  createCollectWalletStore,
+  handleCollectWalletButton,
+  handleCollectWalletCommand,
+  handleCollectWalletModal,
+  registerCollectWalletCommand,
+  startCollectWalletMaintenance,
+} from "./collect-wallet";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -106,6 +115,7 @@ let stopMintAlerts: (() => Promise<void>) | undefined;
 let stopChatRewards: (() => Promise<void>) | undefined;
 let stopTesseraDailyMints: (() => Promise<void>) | undefined;
 let stopMarketplaceMaintenance: (() => void) | undefined;
+let stopCollectWalletMaintenance: (() => void) | undefined;
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
 
@@ -517,6 +527,54 @@ async function main() {
   client.on(Events.InteractionCreate, (interaction) => {
     if (
       interaction.isModalSubmit() &&
+      interaction.customId.startsWith(`${collectWalletPrefix}:form:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollectWalletModal(
+          interaction,
+          client,
+          guildId,
+          createCollectWalletStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "collect"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollectWalletCommand(
+          interaction,
+          client,
+          guildId,
+          createCollectWalletStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${collectWalletPrefix}:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollectWalletButton(
+          interaction,
+          client,
+          guildId,
+          createCollectWalletStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
       interaction.customId.startsWith("tessera-daily-edit:")
     ) {
       dispatchInteraction(interaction, () =>
@@ -796,6 +854,15 @@ async function main() {
       "Could not register /marketplace; other command definitions were preserved.",
     );
   }
+  try {
+    await registerCollectWalletCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /collect wallet command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not safely register /collect wallet; other commands were preserved.",
+    );
+  }
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
   try {
@@ -827,6 +894,12 @@ async function main() {
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
   stopMarketplaceMaintenance = startMarketplaceMaintenance(client, guildId, logger);
+  stopCollectWalletMaintenance = startCollectWalletMaintenance(
+    client,
+    createCollectWalletStore(pool),
+    guildId,
+    logger,
+  );
   // Optional provider failures must not take balances, auctions, or raids offline.
   try {
     stopMintAlerts = await startMintAlerts(client, pool, guildId, logger);
@@ -845,6 +918,7 @@ function shutdown(signal: string): Promise<void> {
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
     stopMarketplaceMaintenance?.();
+    stopCollectWalletMaintenance?.();
     await stopMintAlerts?.();
     await stopTesseraDailyMints?.();
     await client.destroy();

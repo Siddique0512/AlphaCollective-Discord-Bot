@@ -21,6 +21,7 @@
     "@workspace/db": "workspace:*",
     "discord.js": "^14.27.0",
     "drizzle-orm": "catalog:",
+    "exceljs": "^4.4.0",
     "pino": "^9.14.0"
   }
 }

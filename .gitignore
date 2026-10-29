@@ -64,4 +64,5 @@ Thumbs.db
 *.backup
 *.sql
 !docs/sql/alpha-marketplace.sql
+!docs/sql/alpha-collect-wallets.sql
 *.sql.gz
