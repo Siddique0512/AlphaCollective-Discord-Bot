@@ -7,7 +7,9 @@ import { walletExplorer } from "./mint-policy";
 function utcTimestamp(seconds: number): string | undefined {
   const date = new Date(seconds * 1000);
   if (!Number.isFinite(date.getTime())) return;
-  return date.toISOString().slice(0, 19).replace("T", " ") + " UTC";
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const hourMinute = date.toISOString().slice(11, 16);
+  return `${day} - ${hourMinute}`;
 }
 
 function walletLine(
@@ -21,7 +23,7 @@ function walletLine(
   const label = classification === "Degen" || classification === "Sniper"
     ? classification : "Wallet";
   // The full address exists only in the clickable explorer destination.
-  return `${label} - [\`${shortened}\`](${explorer})`;
+  return `${label} - ""[${shortened}](${explorer})""`;
 }
 
 function walletCoverage(alert: MintAlert): string {
@@ -33,7 +35,7 @@ function walletCoverage(alert: MintAlert): string {
   const start = utcTimestamp(validWindow.start);
   const end = utcTimestamp(validWindow.end);
   if (!start || !end) return "Observed window unavailable";
-  return `Observed across ${start} → ${end}`;
+  return `Observed across "${start}" → "${end}" UTC`;
 }
 
 function floorPrice(alert: MintAlert): string {
@@ -57,17 +59,27 @@ function chainLabel(chain: string): string {
 
 function insight(alert: MintAlert): string {
   if (Number.isSafeInteger(alert.observedMints) && alert.observedMints > 0) {
-    const noun = alert.observedMints === 1 ? "event" : "events";
-    const value = `OpenSea recorded ${alert.observedMints} mint ${noun}`;
+    const value = `OpenSea recorded ${alert.observedMints} mint events`;
     if (value.length >= 20 && value.length <= 40) return value;
   }
   return "OpenSea mint activity observed";
 }
 
+const PREFERRED_WALLET_COUNT = 3;
+const MAX_WALLET_COUNT = 6;
+
 export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
-  const walletLines = [...new Set(alert.wallets)]
-    .map(wallet => walletLine(alert.chain, wallet, alert.walletClassifications?.[wallet]))
-    .filter((line): line is string => !!line);
+  const seenWallets = new Set<string>();
+  const walletLines: string[] = [];
+  for (const wallet of alert.wallets) {
+    const normalized = wallet.toLowerCase();
+    if (seenWallets.has(normalized)) continue;
+    const line = walletLine(alert.chain, wallet, alert.walletClassifications?.[wallet]);
+    if (!line) continue;
+    seenWallets.add(normalized);
+    walletLines.push(line);
+    if (walletLines.length >= Math.min(PREFERRED_WALLET_COUNT, MAX_WALLET_COUNT)) break;
+  }
   const description = [
     "**Mint Wallets**",
     walletLines.length ? walletLines.join("\n") :
@@ -83,7 +95,7 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     chainLabel(alert.chain),
   ].join("\n");
   if (description.length > 4096) {
-    throw new Error("Mint alert exceeds Discord's embed limit; refusing to omit wallet lines.");
+    throw new Error("Mint alert exceeds Discord's embed limit; refusing to send an oversized embed.");
   }
 
   const embed = new EmbedBuilder().setColor(embedBorderColor)

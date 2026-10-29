@@ -272,8 +272,8 @@ test("embed uses near-black, abbreviated linked wallets, and allows exactly one 
   assert.deepEqual(message.allowedMentions?.roles, [mintRoleId]);
   const embed = JSON.parse(JSON.stringify(message.embeds?.[0]));
   assert.equal(embed.color, 0x111111);
-  assert.ok(embed.description.includes(`[\`0xbbbb.....bbbbbbbb\`](https://explorer.inkonchain.com/address/${wallet})`));
-  assert.ok(embed.description.includes(`[\`0xcccc.....cccccccc\`](https://explorer.inkonchain.com/address/${secondWallet})`));
+  assert.ok(embed.description.includes(`""[0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})""`));
+  assert.ok(embed.description.includes(`""[0xcccc.....cccccccc](https://explorer.inkonchain.com/address/${secondWallet})""`));
   const visibleDescription = embed.description.replace(/\]\(https:\/\/[^)]+\)/g, "]");
   assert.ok(!visibleDescription.includes(wallet));
   assert.ok(!visibleDescription.includes(secondWallet));
@@ -303,10 +303,10 @@ test("mint embed has only the requested sections in order and removes safety/con
   assert.equal(embed.title, "🔔 Example");
   assert.equal(embed.description, [
     "**Mint Wallets**",
-    `Wallet - [\`0xbbbb.....bbbbbbbb\`](https://explorer.inkonchain.com/address/${wallet})`,
+    `Wallet - ""[0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})""`,
     "**⏱️ Wallet Coverage**",
-    "Observed across 1970-01-01 00:15:00 UTC → 1970-01-01 00:15:50 UTC",
-    "**🔥 OpenSea recorded 1 mint event**",
+    'Observed across "01 - 00:15" → "01 - 00:15" UTC',
+    "**🔥 OpenSea recorded 1 mint events**",
     "**💰 Floor Price**",
     "0.000359 ETH (≈ USD unavailable)",
     "**🎟️ Mint Progress**",
@@ -334,7 +334,7 @@ test("verified wallet classification and ETH/USD estimate appear only when evide
     floorUsd: 1.08,
     walletClassifications: { [wallet]: "Degen" },
   }).embeds?.[0]));
-  assert.ok(embed.description.includes(`Degen - [\`0xbbbb.....bbbbbbbb\`](https://explorer.inkonchain.com/address/${wallet})`));
+  assert.ok(embed.description.includes(`Degen - ""[0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})""`));
   assert.ok(embed.description.includes("0.000359 ETH (≈ $1.08)"));
 });
 test("wallets use the neutral label without transaction-level degen or sniper evidence", () => {
@@ -346,11 +346,16 @@ test("wallets use the neutral label without transaction-level degen or sniper ev
   assert.ok(!embed.description.includes("Degen"));
   assert.ok(!embed.description.includes("Sniper"));
 });
-test("all detected wallets are included and each supported network gets its exact explorer and chain label", () => {
+test("wallet output prefers three valid wallets and uses each network's exact explorer and chain label", () => {
   const wallets = Array.from({ length: 7 }, (_, index) =>
     `0x${String(index + 1).repeat(40)}`);
   const longList = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, wallets }).embeds?.[0]));
-  assert.equal((longList.description.match(/Wallet - \[/g) ?? []).length, wallets.length);
+  assert.equal((longList.description.match(/Wallet - ""\[/g) ?? []).length, 3);
+  assert.ok((longList.description.match(/Wallet - ""\[/g) ?? []).length <= 6);
+  for (const wallet of wallets.slice(0, 3)) {
+    assert.ok(longList.description.includes(
+      `""[${wallet.slice(0, 6)}.....${wallet.slice(-8)}](https://explorer.inkonchain.com/address/${wallet})""`));
+  }
   const networks = [
     ["ethereum", "Ethereum", "https://etherscan.io/address/"],
     ["robinhood", "Robinhood Chain", "https://robinhoodchain.blockscout.com/address/"],
@@ -361,14 +366,45 @@ test("all detected wallets are included and each supported network gets its exac
       ...alert, chain, wallets: [wallet],
     }).embeds?.[0]));
     assert.ok(embed.description.endsWith(`**⛓️ Chain**\n${label}`));
-    assert.ok(embed.description.includes(`](${explorer}${wallet})`));
+    assert.ok(embed.description.includes(`](${explorer}${wallet})""`));
   }
 });
-test("wallet lists that exceed Discord's hard embed limit fail visibly instead of silently truncating", () => {
+test("wallet output skips invalid addresses, deduplicates case variants, and shows one valid wallet when available", () => {
+  const mixed = [wallet, wallet.toUpperCase().replace(/^0X/, "0x"), "not-an-address"];
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, wallets: mixed }).embeds?.[0]));
+  assert.equal((embed.description.match(/Wallet - ""\[/g) ?? []).length, 1);
+  assert.ok(embed.description.includes(`https://explorer.inkonchain.com/address/${wallet})""`));
+});
+test("wallet output stays within the compact display limit for large source lists", () => {
   const wallets = Array.from({ length: 80 }, (_, index) =>
     `0x${String(index + 1).padStart(40, "0")}`);
-  assert.throws(() => buildMintAlert({ ...alert, wallets }),
-    /exceeds Discord's embed limit; refusing to omit wallet lines/);
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, wallets }).embeds?.[0]));
+  assert.equal((embed.description.match(/Wallet - ""\[/g) ?? []).length, 3);
+});
+test("wallet coverage uses UTC day and minute only across midnight and calendar boundaries", () => {
+  const start = Date.UTC(2026, 11, 31, 23, 58) / 1000;
+  const end = Date.UTC(2027, 0, 1, 0, 7) / 1000;
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({
+    ...alert, observationWindow: { start, end },
+  }).embeds?.[0]));
+  assert.ok(embed.description.includes('Observed across "31 - 23:58" → "01 - 00:07" UTC'));
+  assert.ok(!embed.description.includes("2026"));
+  assert.ok(!embed.description.includes("2027"));
+  assert.ok(!embed.description.includes(":58:"));
+});
+test("mint embed renders sections once and in the required order", () => {
+  const description = JSON.parse(JSON.stringify(buildMintAlert({
+    ...alert, wallets: [wallet], observationWindow: { start: 900, end: 950 },
+  }).embeds?.[0])).description as string;
+  const expected = ["**Mint Wallets**", "**⏱️ Wallet Coverage**",
+    "**🔥 OpenSea recorded 1 mint events**", "**💰 Floor Price**",
+    "**🎟️ Mint Progress**", "**⛓️ Chain**"];
+  const positions = expected.map(section => description.indexOf(section));
+  assert.ok(positions.every(position => position >= 0));
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+  for (const section of expected) {
+    assert.equal(description.split(section).length - 1, 1);
+  }
 });
 test("missing floor, progress, timestamps, and wallets are stated as unavailable without invention", () => {
   const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, wallets: [],
