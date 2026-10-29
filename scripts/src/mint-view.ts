@@ -15,7 +15,7 @@ function walletLine(
   const label = classification === "Degen" || classification === "Sniper"
     ? classification : "Wallet";
   // The full address exists only in the clickable explorer destination.
-  return `\`${label}\` - [${shortened}](${explorer})`;
+  return `"${label}" - [${shortened}](${explorer})`;
 }
 
 function walletCoverage(alert: MintAlert): string {
@@ -61,12 +61,11 @@ function chainLabel(chain: string): string {
   return escapeMarkdown(labels[chain] ?? chain);
 }
 
-function insight(alert: MintAlert): string {
+function insight(alert: MintAlert): string | undefined {
   if (Number.isSafeInteger(alert.observedMints) && alert.observedMints > 0) {
-    const value = `OpenSea recorded ${alert.observedMints} mint events`;
-    if (value.length >= 20 && value.length <= 40) return value;
+    return `🔥 OpenSea recorded ${alert.observedMints} mint events`;
   }
-  return "OpenSea mint activity observed";
+  return undefined;
 }
 
 const PREFERRED_WALLET_COUNT = 3;
@@ -85,6 +84,7 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     if (walletLines.length >= Math.min(PREFERRED_WALLET_COUNT, MAX_WALLET_COUNT)) break;
   }
   const mintWarning = unverifiedMintLink(alert);
+  const mintEvents = insight(alert);
   const description = [
     [
       "**Mint Wallets**",
@@ -93,7 +93,7 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     ].join("\n"),
     `**⏱️ Wallet Coverage:** ${walletCoverage(alert)}`,
     ...(mintWarning ? [mintWarning] : []),
-    `**🔥 ${escapeMarkdown(insight(alert))}**`,
+    ...(mintEvents ? [`**${escapeMarkdown(mintEvents)}**`] : []),
     [
       "**💰 Floor Price**",
       floorPrice(alert),
