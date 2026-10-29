@@ -9,24 +9,13 @@ import {
   TextInputStyle,
 } from "discord.js";
 import type { AlphaMarketplaceItem } from "@workspace/db";
-import type { listRecentMarketplacePurchases } from "./marketplace-service";
+import type { listMarketplaceItemBuyers } from "./marketplace-service";
 
-type RecentPurchase = Awaited<ReturnType<typeof listRecentMarketplacePurchases>>[number];
+type MarketplaceBuyer = Awaited<ReturnType<typeof listMarketplaceItemBuyers>>[number];
 
 export const marketplaceButtonPrefix = "alpha-marketplace";
 
-export function buildMarketplaceHeaderEmbed(
-  recentPurchases: RecentPurchase[],
-) {
-  const recentBuyerText = recentPurchases.length
-    ? recentPurchases
-        .map(
-          (purchase) =>
-            `**${escapeMarkdown(purchase.itemName)}**\n<@${purchase.userId}> • ${purchase.totalPrice.toLocaleString()} Alpha$`,
-        )
-        .join("\n\n")
-    : "No purchases yet.";
-
+export function buildMarketplaceHeaderEmbed() {
   return new EmbedBuilder()
     .setColor(0x111111)
     .setTitle("AlphaCollective Marketplace")
@@ -34,9 +23,6 @@ export function buildMarketplaceHeaderEmbed(
       [
         "━━━━━━━━━━━━━━━━━━━━",
         "Purchase community items with Alpha$.",
-        "",
-        "🛍️ **Recent Buyers**",
-        recentBuyerText,
       ].join("\n"),
     )
     .setFooter({ text: "AlphaCollective" })
@@ -44,12 +30,12 @@ export function buildMarketplaceHeaderEmbed(
 }
 
 export function buildMarketplaceItemEmbed(item: AlphaMarketplaceItem) {
-  const available =
-    item.status === "sold_out"
-      ? "Sold out"
-      : item.quantity === null
-        ? "Unlimited stock"
-        : `${item.quantity.toLocaleString()} available`;
+  const soldOut = item.status === "sold_out" || item.quantity === 0;
+  const available = soldOut
+    ? "Sold Out"
+    : item.quantity === null
+      ? "Unlimited stock"
+      : `${item.quantity.toLocaleString()} available`;
   const description: string[] = [];
   if (item.description) description.push(item.description);
   description.push(`**Price**\n${item.price.toLocaleString()} Alpha$`);
@@ -69,41 +55,46 @@ export function buildMarketplaceItemEmbed(item: AlphaMarketplaceItem) {
 }
 
 export function buildMarketplaceItemComponents(item: AlphaMarketplaceItem) {
-  if (item.status !== "active") return [];
+  if (item.status !== "active" && item.status !== "sold_out") return [];
+  const soldOut = item.status === "sold_out" || item.quantity === 0;
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(`${marketplaceButtonPrefix}:buy:${item.id}`)
         .setLabel("🛒 Buy Item")
-        .setStyle(ButtonStyle.Success),
+        .setStyle(soldOut ? ButtonStyle.Secondary : ButtonStyle.Success)
+        .setDisabled(soldOut),
       new ButtonBuilder()
-        .setCustomId(`${marketplaceButtonPrefix}:history:${item.id}`)
-        .setLabel("🛍️ History")
+        .setCustomId(`${marketplaceButtonPrefix}:buyers:${item.id}`)
+        .setLabel("🛍️ Buyers")
         .setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
 
-export function formatMarketplaceHistory(purchases: RecentPurchase[]) {
-  if (!purchases.length) return "No successful marketplace purchases yet.";
-  return purchases
-    .slice(0, 10)
-    .map((purchase) => {
-      const escapedName = escapeMarkdown(
-        purchase.itemName.replace(/\s+/g, " ").trim().slice(0, 100),
-      );
-      const name =
-        escapedName.length > 110
-          ? `${escapedName.slice(0, 109).replace(/\\$/, "")}…`
-          : escapedName;
-      return `${name}\n<@${purchase.userId}> • ${purchase.totalPrice.toLocaleString()} Alpha$`;
-    })
-    .join("\n\n");
+export function formatMarketplaceBuyers(
+  itemName: string,
+  purchases: MarketplaceBuyer[],
+) {
+  const name = escapeMarkdown(itemName.replace(/\s+/g, " ").trim().slice(0, 100));
+  if (!purchases.length) return `${name}\nNo buyers yet.`;
+  return [
+    name,
+    ...purchases
+      .slice(0, 10)
+      .map(
+        (purchase) =>
+          `<@${purchase.userId}> • ${purchase.totalPrice.toLocaleString()} Alpha$`,
+      ),
+  ].join("\n");
 }
 
-export function buildPrivateMarketplaceHistoryReply(purchases: RecentPurchase[]) {
+export function buildPrivateMarketplaceBuyersReply(
+  itemName: string,
+  purchases: MarketplaceBuyer[],
+) {
   return {
-    content: formatMarketplaceHistory(purchases),
+    content: formatMarketplaceBuyers(itemName, purchases),
     flags: MessageFlags.Ephemeral as const,
     allowedMentions: { parse: [] as const },
   };
@@ -130,7 +121,6 @@ export function buildNetworkChoiceRows(itemId: number) {
 export function buildMarketplacePurchaseModal(
   itemId: number,
   network: "evm" | "solana" | "btc",
-  captchaRequired: boolean,
 ) {
   const networkLabel =
     network === "evm" ? "EVM" : network === "solana" ? "Solana" : "BTC";
@@ -155,19 +145,6 @@ export function buildMarketplacePurchaseModal(
     new ActionRowBuilder<TextInputBuilder>().addComponents(wallet),
     new ActionRowBuilder<TextInputBuilder>().addComponents(quantity),
   );
-  if (captchaRequired) {
-    const captcha = new TextInputBuilder()
-      .setCustomId("captcha")
-      .setLabel("6-digit verification code")
-      .setPlaceholder("Enter the code provided by staff")
-      .setStyle(TextInputStyle.Short)
-      .setMinLength(6)
-      .setMaxLength(6)
-      .setRequired(true);
-    modal.addComponents(
-      new ActionRowBuilder<TextInputBuilder>().addComponents(captcha),
-    );
-  }
   return modal;
 }
 

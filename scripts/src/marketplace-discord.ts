@@ -30,10 +30,8 @@ import {
   getMarketplacePurchase,
   getMarketplacePurchaseWallet,
   getMarketplaceSettings,
-  hashMarketplaceCaptcha,
   hasMarketplaceRoleGate,
-  listRecentMarketplacePurchases,
-  matchesMarketplaceCaptcha,
+  listMarketplaceItemBuyers,
   marketplaceCheckoutCost,
   saveMarketplaceSettings,
   setMarketplaceRoleStatus,
@@ -50,7 +48,7 @@ import {
   buildMarketplaceItemEmbed,
   buildMarketplacePurchaseModal,
   buildNetworkChoiceRows,
-  buildPrivateMarketplaceHistoryReply,
+  buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletReply,
   marketplaceButtonPrefix,
 } from "./marketplace-view";
@@ -115,25 +113,9 @@ export function startMarketplaceMaintenance(logger: MarketplaceLogger) {
 }
 
 export async function updateMarketplaceListingMessage(
-  message: Pick<Message, "delete" | "edit">,
+  message: Pick<Message, "edit">,
   item: NonNullable<Awaited<ReturnType<typeof getMarketplaceItem>>>,
-  logger: MarketplaceLogger,
 ) {
-  if (
-    item.status === "sold_out" &&
-    item.quantity !== null &&
-    item.quantity === 0
-  ) {
-    try {
-      await message.delete();
-      return "deleted" as const;
-    } catch (error) {
-      logger.warn(
-        { err: error, guildId: item.guildId, itemId: item.id },
-        "Could not delete sold-out marketplace listing; disabling its buttons instead.",
-      );
-    }
-  }
   await message.edit({
     embeds: [buildMarketplaceItemEmbed(item)],
     components: buildMarketplaceItemComponents(item),
@@ -203,9 +185,9 @@ export async function handleMarketplaceButton(
   }
 
   const [, action, id, networkText] = interaction.customId.split(":");
-  if (action === "history") {
+  if (action === "buyers" || action === "history") {
     const itemId = parsePositiveId(id);
-    await handleMarketplaceHistoryButton(interaction, guildId, itemId);
+    await handleMarketplaceBuyersButton(interaction, guildId, itemId);
     return;
   }
   if (action === "buy" || action === "network") {
@@ -216,7 +198,7 @@ export async function handleMarketplaceButton(
       const requiredNetwork = item.chain ? chainToNetwork(item.chain) : null;
       if (requiredNetwork) {
         await interaction.showModal(
-          buildMarketplacePurchaseModal(item.id, requiredNetwork, Boolean(item.captchaHash)),
+          buildMarketplacePurchaseModal(item.id, requiredNetwork),
         );
       } else {
         await interaction.reply({
@@ -235,7 +217,7 @@ export async function handleMarketplaceButton(
     }
     const network = parseWalletNetwork(networkText);
     await interaction.showModal(
-      buildMarketplacePurchaseModal(item.id, network, Boolean(item.captchaHash)),
+      buildMarketplacePurchaseModal(item.id, network),
     );
     return;
   }
@@ -307,7 +289,7 @@ export async function handleMarketplaceButton(
   }
 }
 
-export async function handleMarketplaceHistoryButton(
+export async function handleMarketplaceBuyersButton(
   interaction: Pick<ButtonInteraction, "deferReply" | "editReply">,
   guildId: string,
   itemId: number,
@@ -316,14 +298,15 @@ export async function handleMarketplaceHistoryButton(
       guildId: string,
       itemId: number,
     ) => Promise<AlphaMarketplaceItem | undefined>;
-    listRecent: (
+    listBuyers: (
       guildId: string,
+      itemId: number,
       limit: number,
-    ) => ReturnType<typeof listRecentMarketplacePurchases>;
+    ) => ReturnType<typeof listMarketplaceItemBuyers>;
   } = {
     getItem: getMarketplaceItem,
-    listRecent: (id, limit) =>
-      listRecentMarketplacePurchases(id, undefined, limit),
+    listBuyers: (id, selectedItemId, limit) =>
+      listMarketplaceItemBuyers(id, selectedItemId, limit),
   },
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -332,8 +315,8 @@ export async function handleMarketplaceHistoryButton(
     await interaction.editReply("This marketplace item could not be found.");
     return;
   }
-  const purchases = await dependencies.listRecent(guildId, 10);
-  const reply = buildPrivateMarketplaceHistoryReply(purchases);
+  const purchases = await dependencies.listBuyers(guildId, item.id, 10);
+  const reply = buildPrivateMarketplaceBuyersReply(item.name, purchases);
   await interaction.editReply({
     content: reply.content,
     allowedMentions: reply.allowedMentions,
@@ -393,12 +376,6 @@ async function processMarketplaceModal(
     );
   }
   const totalCost = marketplaceCheckoutCost(item, quantity);
-  if (item.captchaHash) {
-    const captcha = interaction.fields.getTextInputValue("captcha").trim();
-    if (!matchesMarketplaceCaptcha(captcha, item.captchaHash)) {
-      throw new MarketplaceRequestError("The six-digit verification code is incorrect.");
-    }
-  }
 
   const checkout = await createMarketplaceCheckout({
     guildId,
@@ -441,7 +418,6 @@ async function setupMarketplace(
     }
     channelMention = selected.toString();
     const prior = await getMarketplaceSettings(guildId);
-    const recent = await listRecentMarketplacePurchases(guildId);
     let message: Message | undefined;
     if (prior?.channelId === selected.id && prior.headerMessageId) {
       const oldChannel = await client.channels.fetch(prior.channelId);
@@ -449,7 +425,7 @@ async function setupMarketplace(
         const oldMessage = await oldChannel.messages.fetch(prior.headerMessageId).catch(() => null);
         if (oldMessage) {
           message = await oldMessage.edit({
-            embeds: [buildMarketplaceHeaderEmbed(recent)],
+            embeds: [buildMarketplaceHeaderEmbed()],
             allowedMentions: { parse: [] },
           });
         }
@@ -457,7 +433,7 @@ async function setupMarketplace(
     }
     if (!message) {
       message = await selected.send({
-        embeds: [buildMarketplaceHeaderEmbed(recent)],
+        embeds: [buildMarketplaceHeaderEmbed()],
         allowedMentions: { parse: [] },
       });
       createdMessage = message;
@@ -575,11 +551,6 @@ async function addMarketplaceItem(
     await interaction.editReply("The configured marketplace channel is unavailable or cannot accept messages.");
     return;
   }
-  const captcha = interaction.options.getString("captcha_code")?.trim() ?? "";
-  if (captcha && !/^\d{6}$/.test(captcha)) {
-    await interaction.editReply("CAPTCHA code must contain exactly six numeric digits.");
-    return;
-  }
   const guild = interaction.guild;
   if (!guild) {
     await interaction.editReply("Create marketplace items from the configured server.");
@@ -609,7 +580,6 @@ async function addMarketplaceItem(
       : null,
     roleGateId: gateRole?.id ?? null,
     maxPerMember: interaction.options.getInteger("multiple_buy") ?? 1,
-    captchaHash: captcha ? hashMarketplaceCaptcha(captcha) : null,
   };
   validateMarketplaceItemInput(input);
   const item = await createMarketplaceItem(input);
@@ -640,10 +610,7 @@ async function addMarketplaceItem(
     });
     throw error;
   }
-  const captchaNote = captcha
-    ? " The six-digit buyer code is not shown publicly; share it privately with eligible buyers."
-    : "";
-  await interaction.editReply(`Added marketplace item **#${item.id}** in ${channel}.${captchaNote}`);
+  await interaction.editReply(`Added marketplace item **#${item.id}** in ${channel}.`);
 }
 
 async function showPurchaseWallet(
@@ -789,29 +756,12 @@ async function refreshMarketplaceMessages(
     const channel = await client.channels.fetch(item.channelId);
     if (channel?.isTextBased() && item.messageId) {
       const message = await channel.messages.fetch(item.messageId);
-      await updateMarketplaceListingMessage(message, item, logger);
+      await updateMarketplaceListingMessage(message, item);
     }
   } catch (error) {
     logger.warn(
       { err: error, guildId, itemId: item.id },
       "Purchase was saved, but the item listing could not be refreshed.",
-    );
-  }
-  try {
-    const settings = await getMarketplaceSettings(guildId);
-    if (!settings?.headerMessageId) return;
-    const channel = await client.channels.fetch(settings.channelId);
-    if (!channel?.isTextBased()) return;
-    const message = await channel.messages.fetch(settings.headerMessageId);
-    const recent = await listRecentMarketplacePurchases(guildId);
-    await message.edit({
-      embeds: [buildMarketplaceHeaderEmbed(recent)],
-      allowedMentions: { parse: [] },
-    });
-  } catch (error) {
-    logger.warn(
-      { err: error, guildId },
-      "Purchase was saved, but the marketplace buyer summary could not be refreshed.",
     );
   }
 }

@@ -14,8 +14,7 @@ import {
   getMarketplaceItem,
   getMarketplaceSettings,
   getMarketplacePurchaseWallet,
-  listMarketplacePurchaseHistory,
-  listRecentMarketplacePurchases,
+  listMarketplaceItemBuyers,
   setMarketplaceRoleStatus,
   saveMarketplaceSettings,
 } from "./marketplace-service";
@@ -117,7 +116,6 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
           chain: null,
           roleGateId: null,
           maxPerMember: options.maxPerMember ?? 1,
-          captchaHash: null,
         },
         databases[options.databaseIndex ?? 0]!,
       );
@@ -263,9 +261,13 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       );
     });
 
-    await t.test("unlimited stock remains active and recent buyer summary is newest-first, limited to five", async () => {
+    await t.test("buyers are newest-first, limited to ten, and scoped to one item", async () => {
       await reset();
-      const item = await addItem({ quantity: null, maxPerMember: 10 });
+      const item = await addItem({
+        name: "PlayEverMagic",
+        quantity: null,
+        maxPerMember: 10,
+      });
       for (let index = 0; index < 6; index += 1) {
         const userId = `buyer-${index}`;
         await seedBalance(userId, 100);
@@ -275,12 +277,35 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
         assert.equal(result.item.quantity, null);
         assert.equal(result.item.status, "active");
       }
-      const recent = await listRecentMarketplacePurchases("isolated-market", databases[0]!);
-      assert.equal(recent.length, 5);
-      assert.equal(recent[0]?.userId, "buyer-5");
-      assert.equal(recent[4]?.userId, "buyer-1");
-      const history = await listMarketplacePurchaseHistory("isolated-market", item.id, 50, databases[0]!);
-      assert.equal(history.length, 6);
+      const otherItem = await addItem({
+        name: "Thebeaksart",
+        quantity: null,
+        maxPerMember: 10,
+      });
+      await seedBalance("other-project-buyer", 100);
+      const otherPending = await checkout(otherItem.id, "other-project-buyer");
+      await confirm(otherPending.id, "other-project-buyer");
+      await checkout(item.id, "pending-only-buyer");
+
+      const buyers = await listMarketplaceItemBuyers(
+        "isolated-market",
+        item.id,
+        10,
+        databases[0]!,
+      );
+      assert.equal(buyers.length, 6);
+      assert.equal(buyers[0]?.userId, "buyer-5");
+      assert.equal(buyers[5]?.userId, "buyer-0");
+      assert.equal(buyers.some((buyer) => buyer.userId === "other-project-buyer"), false);
+      assert.equal(buyers.some((buyer) => buyer.userId === "pending-only-buyer"), false);
+
+      const otherBuyers = await listMarketplaceItemBuyers(
+        "isolated-market",
+        otherItem.id,
+        10,
+        databases[0]!,
+      );
+      assert.deepEqual(otherBuyers.map((buyer) => buyer.userId), ["other-project-buyer"]);
     });
 
     await t.test("expired checkouts cannot be paid and are marked expired", async () => {

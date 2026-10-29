@@ -86,13 +86,6 @@ export function marketplaceCommand() {
                 .setMinValue(1)
                 .setMaxValue(1_000),
             )
-            .addStringOption((option) =>
-              option
-                .setName("captcha_code")
-                .setDescription("Optional private buyer code: exactly six digits")
-                .setMinLength(6)
-                .setMaxLength(6),
-            ),
         ),
     )
     .addSubcommand((subcommand) =>

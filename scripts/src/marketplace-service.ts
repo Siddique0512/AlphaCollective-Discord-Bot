@@ -1,8 +1,4 @@
-import {
-  createHash,
-  randomUUID,
-  timingSafeEqual,
-} from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   and,
   desc,
@@ -56,7 +52,6 @@ export type CreateMarketplaceItemInput = {
   chain: "ETH" | "SOL" | "BTC" | null;
   roleGateId: string | null;
   maxPerMember: number;
-  captchaHash: string | null;
 };
 
 export function validateMarketplaceItemInput(
@@ -91,9 +86,6 @@ export function validateMarketplaceItemInput(
   }
   if (input.description && input.description.length > 1_000) {
     throw new MarketplaceError("Description cannot exceed 1,000 characters.");
-  }
-  if (input.captchaHash !== null && !/^[a-f0-9]{64}$/.test(input.captchaHash)) {
-    throw new MarketplaceError("CAPTCHA configuration is invalid.");
   }
 }
 
@@ -518,58 +510,27 @@ export async function cancelMarketplaceCheckout(input: {
   return Boolean(checkout);
 }
 
-export async function listRecentMarketplacePurchases(
+export async function listMarketplaceItemBuyers(
   guildId: string,
+  itemId: number,
+  limit = 10,
   database: MarketplaceDatabase = db,
-  limit = 5,
 ) {
   return database
     .select({
-      itemName: alphaMarketplaceItemsTable.name,
       userId: alphaMarketplacePurchasesTable.userId,
       totalPrice: alphaMarketplacePurchasesTable.totalPrice,
       createdAt: alphaMarketplacePurchasesTable.createdAt,
     })
     .from(alphaMarketplacePurchasesTable)
-    .innerJoin(
-      alphaMarketplaceItemsTable,
-      eq(alphaMarketplacePurchasesTable.itemId, alphaMarketplaceItemsTable.id),
-    )
-    .where(eq(alphaMarketplacePurchasesTable.guildId, guildId))
-    .orderBy(desc(alphaMarketplacePurchasesTable.createdAt), desc(alphaMarketplacePurchasesTable.id))
-    .limit(Math.max(1, Math.min(10, Math.floor(limit))));
-}
-
-export async function listMarketplacePurchaseHistory(
-  guildId: string,
-  itemId?: number,
-  limit = 20,
-  database: MarketplaceDatabase = db,
-) {
-  const filter = itemId === undefined
-    ? eq(alphaMarketplacePurchasesTable.guildId, guildId)
-    : and(
+    .where(
+      and(
         eq(alphaMarketplacePurchasesTable.guildId, guildId),
         eq(alphaMarketplacePurchasesTable.itemId, itemId),
-      );
-  return database
-    .select({
-      id: alphaMarketplacePurchasesTable.id,
-      itemName: alphaMarketplaceItemsTable.name,
-      userId: alphaMarketplacePurchasesTable.userId,
-      quantity: alphaMarketplacePurchasesTable.quantity,
-      totalPrice: alphaMarketplacePurchasesTable.totalPrice,
-      roleStatus: alphaMarketplacePurchasesTable.roleStatus,
-      createdAt: alphaMarketplacePurchasesTable.createdAt,
-    })
-    .from(alphaMarketplacePurchasesTable)
-    .innerJoin(
-      alphaMarketplaceItemsTable,
-      eq(alphaMarketplacePurchasesTable.itemId, alphaMarketplaceItemsTable.id),
+      ),
     )
-    .where(filter)
     .orderBy(desc(alphaMarketplacePurchasesTable.createdAt), desc(alphaMarketplacePurchasesTable.id))
-    .limit(Math.max(1, Math.min(50, limit)));
+    .limit(Math.max(1, Math.min(10, Math.floor(limit))));
 }
 
 export async function getMarketplacePurchase(
@@ -656,19 +617,6 @@ export function marketplaceCheckoutCost(
     throw new MarketplaceError("Purchase total exceeds the supported Alpha$ limit.");
   }
   return total;
-}
-
-export function hashMarketplaceCaptcha(value: string) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-export function matchesMarketplaceCaptcha(input: string, expectedHash: string) {
-  if (!/^\d{6}$/.test(input) || !/^[a-f0-9]{64}$/.test(expectedHash)) {
-    return false;
-  }
-  const candidate = Buffer.from(hashMarketplaceCaptcha(input), "hex");
-  const expected = Buffer.from(expectedHash, "hex");
-  return timingSafeEqual(candidate, expected);
 }
 
 export type MarketplacePurchaseRecord = AlphaMarketplacePurchase;
