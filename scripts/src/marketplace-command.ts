@@ -97,17 +97,6 @@ export function marketplaceCommand() {
     )
     .addSubcommand((subcommand) =>
       subcommand
-        .setName("history")
-        .setDescription("Privately view recent successful purchases.")
-        .addIntegerOption((option) =>
-          option
-            .setName("item_id")
-            .setDescription("Optional item ID filter")
-            .setMinValue(1),
-        ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
         .setName("wallet")
         .setDescription("Privately view a buyer's wallet address.")
         .addIntegerOption((option) =>

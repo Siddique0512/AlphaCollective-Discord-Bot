@@ -521,6 +521,7 @@ export async function cancelMarketplaceCheckout(input: {
 export async function listRecentMarketplacePurchases(
   guildId: string,
   database: MarketplaceDatabase = db,
+  limit = 5,
 ) {
   return database
     .select({
@@ -536,7 +537,7 @@ export async function listRecentMarketplacePurchases(
     )
     .where(eq(alphaMarketplacePurchasesTable.guildId, guildId))
     .orderBy(desc(alphaMarketplacePurchasesTable.createdAt), desc(alphaMarketplacePurchasesTable.id))
-    .limit(5);
+    .limit(Math.max(1, Math.min(10, Math.floor(limit))));
 }
 
 export async function listMarketplacePurchaseHistory(

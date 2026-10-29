@@ -1,6 +1,5 @@
 import {
   ChannelType,
-  EmbedBuilder,
   MessageFlags,
   PermissionFlagsBits,
   REST,
@@ -11,9 +10,13 @@ import {
   type Client,
   type Guild,
   type ModalSubmitInteraction,
+  type Message,
   type PermissionsBitField,
 } from "discord.js";
-import type { AlphaMarketplacePurchase } from "@workspace/db";
+import type {
+  AlphaMarketplaceItem,
+  AlphaMarketplacePurchase,
+} from "@workspace/db";
 import {
   activateMarketplaceItem,
   cancelMarketplaceCheckout,
@@ -29,7 +32,6 @@ import {
   getMarketplaceSettings,
   hashMarketplaceCaptcha,
   hasMarketplaceRoleGate,
-  listMarketplacePurchaseHistory,
   listRecentMarketplacePurchases,
   matchesMarketplaceCaptcha,
   marketplaceCheckoutCost,
@@ -41,7 +43,6 @@ import {
   type CreateMarketplaceItemInput,
 } from "./marketplace-service";
 import {
-  buildBuyItemRow,
   buildConfirmPurchaseRows,
   buildMarketplaceConfirmationEmbed,
   buildMarketplaceHeaderEmbed,
@@ -49,6 +50,7 @@ import {
   buildMarketplaceItemEmbed,
   buildMarketplacePurchaseModal,
   buildNetworkChoiceRows,
+  buildPrivateMarketplaceHistoryReply,
   buildPrivateMarketplaceWalletReply,
   marketplaceButtonPrefix,
 } from "./marketplace-view";
@@ -112,6 +114,34 @@ export function startMarketplaceMaintenance(logger: MarketplaceLogger) {
   };
 }
 
+export async function updateMarketplaceListingMessage(
+  message: Pick<Message, "delete" | "edit">,
+  item: NonNullable<Awaited<ReturnType<typeof getMarketplaceItem>>>,
+  logger: MarketplaceLogger,
+) {
+  if (
+    item.status === "sold_out" &&
+    item.quantity !== null &&
+    item.quantity === 0
+  ) {
+    try {
+      await message.delete();
+      return "deleted" as const;
+    } catch (error) {
+      logger.warn(
+        { err: error, guildId: item.guildId, itemId: item.id },
+        "Could not delete sold-out marketplace listing; disabling its buttons instead.",
+      );
+    }
+  }
+  await message.edit({
+    embeds: [buildMarketplaceItemEmbed(item)],
+    components: buildMarketplaceItemComponents(item),
+    allowedMentions: { parse: [] },
+  });
+  return "updated" as const;
+}
+
 export async function handleMarketplaceCommand(
   interaction: ChatInputCommandInteraction,
   client: Client,
@@ -142,10 +172,7 @@ export async function handleMarketplaceCommand(
 
   switch (subcommand) {
     case "setup":
-      await setupMarketplace(interaction, client, guildId);
-      return;
-    case "history":
-      await showMarketplaceHistory(interaction, guildId);
+      await setupMarketplace(interaction, client, guildId, logger);
       return;
     case "wallet":
       await showPurchaseWallet(interaction, guildId);
@@ -176,6 +203,11 @@ export async function handleMarketplaceButton(
   }
 
   const [, action, id, networkText] = interaction.customId.split(":");
+  if (action === "history") {
+    const itemId = parsePositiveId(id);
+    await handleMarketplaceHistoryButton(interaction, guildId, itemId);
+    return;
+  }
   if (action === "buy" || action === "network") {
     const itemId = parsePositiveId(id);
     const item = await getMarketplaceItem(guildId, itemId);
@@ -275,6 +307,39 @@ export async function handleMarketplaceButton(
   }
 }
 
+export async function handleMarketplaceHistoryButton(
+  interaction: Pick<ButtonInteraction, "deferReply" | "editReply">,
+  guildId: string,
+  itemId: number,
+  dependencies: {
+    getItem: (
+      guildId: string,
+      itemId: number,
+    ) => Promise<AlphaMarketplaceItem | undefined>;
+    listRecent: (
+      guildId: string,
+      limit: number,
+    ) => ReturnType<typeof listRecentMarketplacePurchases>;
+  } = {
+    getItem: getMarketplaceItem,
+    listRecent: (id, limit) =>
+      listRecentMarketplacePurchases(id, undefined, limit),
+  },
+) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const item = await dependencies.getItem(guildId, itemId);
+  if (!item) {
+    await interaction.editReply("This marketplace item could not be found.");
+    return;
+  }
+  const purchases = await dependencies.listRecent(guildId, 10);
+  const reply = buildPrivateMarketplaceHistoryReply(purchases);
+  await interaction.editReply({
+    content: reply.content,
+    allowedMentions: reply.allowedMentions,
+  });
+}
+
 export async function handleMarketplaceModal(
   interaction: ModalSubmitInteraction,
   guildId: string,
@@ -354,54 +419,143 @@ async function setupMarketplace(
   interaction: ChatInputCommandInteraction,
   client: Client,
   guildId: string,
+  logger: MarketplaceLogger,
 ) {
-  const selectedOption = interaction.options.getChannel("channel", true);
-  const guild = interaction.guild;
-  if (!guild) {
-    throw new MarketplaceRequestError("Run marketplace setup in the configured server.");
-  }
-  const selected = await guild.channels.fetch(selectedOption.id);
-  if (
-    !selected ||
-    (selected.type !== ChannelType.GuildText &&
-      selected.type !== ChannelType.GuildAnnouncement) ||
-    !selected.isSendable()
-  ) {
-    throw new MarketplaceRequestError("Choose a sendable text or announcement channel.");
-  }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const prior = await getMarketplaceSettings(guildId);
-  const recent = await listRecentMarketplacePurchases(guildId);
-  let message;
-  let createdNewMessage = false;
-  if (prior?.channelId === selected.id && prior.headerMessageId) {
-    const oldChannel = await client.channels.fetch(prior.channelId);
-    if (oldChannel?.isTextBased()) {
-      const oldMessage = await oldChannel.messages.fetch(prior.headerMessageId).catch(() => null);
-      if (oldMessage) {
-        message = await oldMessage.edit({
-          embeds: [buildMarketplaceHeaderEmbed(recent)],
-          allowedMentions: { parse: [] },
-        });
+  let createdMessage: Message | undefined;
+  let channelMention = "";
+  try {
+    const selectedOption = interaction.options.getChannel("channel", true);
+    const guild = interaction.guild;
+    if (!guild) {
+      throw new MarketplaceRequestError("Run marketplace setup in the configured server.");
+    }
+    const selected = await guild.channels.fetch(selectedOption.id);
+    if (
+      !selected ||
+      (selected.type !== ChannelType.GuildText &&
+        selected.type !== ChannelType.GuildAnnouncement) ||
+      !selected.isSendable()
+    ) {
+      throw new MarketplaceRequestError("Choose a sendable text or announcement channel.");
+    }
+    channelMention = selected.toString();
+    const prior = await getMarketplaceSettings(guildId);
+    const recent = await listRecentMarketplacePurchases(guildId);
+    let message: Message | undefined;
+    if (prior?.channelId === selected.id && prior.headerMessageId) {
+      const oldChannel = await client.channels.fetch(prior.channelId);
+      if (oldChannel?.isTextBased()) {
+        const oldMessage = await oldChannel.messages.fetch(prior.headerMessageId).catch(() => null);
+        if (oldMessage) {
+          message = await oldMessage.edit({
+            embeds: [buildMarketplaceHeaderEmbed(recent)],
+            allowedMentions: { parse: [] },
+          });
+        }
       }
     }
-  }
-  if (!message) {
-    message = await selected.send({
-      embeds: [buildMarketplaceHeaderEmbed(recent)],
-      allowedMentions: { parse: [] },
-    });
-    createdNewMessage = true;
-  }
-  try {
+    if (!message) {
+      message = await selected.send({
+        embeds: [buildMarketplaceHeaderEmbed(recent)],
+        allowedMentions: { parse: [] },
+      });
+      createdMessage = message;
+    }
     await saveMarketplaceSettings(guildId, selected.id, message.id);
   } catch (error) {
-    if (createdNewMessage) {
-      await message.delete().catch(() => undefined);
-    }
-    throw error;
+    await createdMessage?.delete().catch(() => undefined);
+    logger.error(
+      {
+        guildId,
+        userId: interaction.user.id,
+        interactionId: interaction.id,
+        errorName: getErrorName(error),
+        errorCode: getErrorCode(error),
+        errorSummary: safeMarketplaceErrorSummary(error),
+      },
+      "Marketplace setup failed.",
+    );
+    await interaction.editReply({
+      content: marketplaceSetupErrorMessage(error, interaction.id),
+    });
+    return;
   }
-  await interaction.editReply(`Marketplace is configured in ${selected}. New item listings will be posted there.`);
+  try {
+    await interaction.editReply(
+      `Marketplace is configured in ${channelMention}. New item listings will be posted there.`,
+    );
+  } catch (error) {
+    logger.error(
+      {
+        guildId,
+        userId: interaction.user.id,
+        interactionId: interaction.id,
+        errorName: getErrorName(error),
+        errorCode: getErrorCode(error),
+        errorSummary: safeMarketplaceErrorSummary(error),
+      },
+      "Marketplace setup succeeded, but Discord could not update its private confirmation.",
+    );
+  }
+}
+
+export function marketplaceSetupErrorMessage(
+  error: unknown,
+  interactionId = "unknown",
+) {
+  const code = getErrorCode(error);
+  if (code === "42P01" || code === "42703") {
+    return "Marketplace storage is not installed in this database. The bot owner must apply the additive Marketplace schema before setup can save its channel.";
+  }
+  if (code === "50001" || code === "50013") {
+    return "The bot cannot post in that channel. Grant it View Channel, Send Messages, and Embed Links, then retry.";
+  }
+  if (code === "10003") {
+    return "That channel no longer exists. Choose a current text or announcement channel and retry.";
+  }
+  if (
+    error instanceof MarketplaceRequestError ||
+    error instanceof MarketplaceError
+  ) {
+    return error.message;
+  }
+  const detail = safeMarketplaceErrorSummary(error);
+  return `Marketplace setup failed${code ? ` (error ${code})` : ""}: ${detail}. Check its current status before retrying. Reference: ${interactionId}.`;
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" || typeof code === "number") {
+      return String(code);
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+function getErrorName(error: unknown) {
+  return error instanceof Error ? error.name : "UnknownError";
+}
+
+function safeMarketplaceErrorSummary(error: unknown) {
+  let message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" &&
+          error !== null &&
+          typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : "Unknown error";
+  message = message
+    .replace(/\b(?:postgres(?:ql)?|https?):\/\/[^\s"'<>]+/gi, "[redacted URL]")
+    .replace(
+      /\b(password|token|secret|api[-_ ]?key)\s*[:=]\s*[^\s,;]+/gi,
+      "$1=[redacted]",
+    );
+  return message.slice(0, 240);
 }
 
 async function addMarketplaceItem(
@@ -490,33 +644,6 @@ async function addMarketplaceItem(
     ? " The six-digit buyer code is not shown publicly; share it privately with eligible buyers."
     : "";
   await interaction.editReply(`Added marketplace item **#${item.id}** in ${channel}.${captchaNote}`);
-}
-
-async function showMarketplaceHistory(
-  interaction: ChatInputCommandInteraction,
-  guildId: string,
-) {
-  const itemId = interaction.options.getInteger("item_id") ?? undefined;
-  const purchases = await listMarketplacePurchaseHistory(guildId, itemId, 15);
-  const description = purchases.length
-    ? purchases
-        .map(
-          (purchase) =>
-            `**#${purchase.id} · ${escapeMarkdown(purchase.itemName)}**\n<@${purchase.userId}> • ${purchase.totalPrice.toLocaleString()} Alpha$ • ${purchase.roleStatus.replaceAll("_", " ")}`,
-        )
-        .join("\n\n")
-    : "No successful purchases were found.";
-  await interaction.reply({
-    embeds: [
-      new EmbedBuilder()
-        .setColor(0x111111)
-        .setTitle("Marketplace Purchase History")
-        .setDescription(description)
-        .setFooter({ text: itemId ? `Item #${itemId}` : "Recent purchases" }),
-    ],
-    flags: MessageFlags.Ephemeral,
-    allowedMentions: { parse: [] },
-  });
 }
 
 async function showPurchaseWallet(
@@ -662,11 +789,7 @@ async function refreshMarketplaceMessages(
     const channel = await client.channels.fetch(item.channelId);
     if (channel?.isTextBased() && item.messageId) {
       const message = await channel.messages.fetch(item.messageId);
-      await message.edit({
-        embeds: [buildMarketplaceItemEmbed(item)],
-        components: buildMarketplaceItemComponents(item),
-        allowedMentions: { parse: [] },
-      });
+      await updateMarketplaceListingMessage(message, item, logger);
     }
   } catch (error) {
     logger.warn(

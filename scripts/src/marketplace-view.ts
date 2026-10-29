@@ -68,18 +68,45 @@ export function buildMarketplaceItemEmbed(item: AlphaMarketplaceItem) {
     .setTimestamp();
 }
 
-export function buildBuyItemRow(itemId: number, disabled = false) {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`${marketplaceButtonPrefix}:buy:${itemId}`)
-      .setLabel("🛒 Buy Item")
-      .setStyle(ButtonStyle.Success)
-      .setDisabled(disabled),
-  );
+export function buildMarketplaceItemComponents(item: AlphaMarketplaceItem) {
+  if (item.status !== "active") return [];
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:buy:${item.id}`)
+        .setLabel("🛒 Buy Item")
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:history:${item.id}`)
+        .setLabel("🛍️ History")
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  ];
 }
 
-export function buildMarketplaceItemComponents(item: AlphaMarketplaceItem) {
-  return item.status === "active" ? [buildBuyItemRow(item.id)] : [];
+export function formatMarketplaceHistory(purchases: RecentPurchase[]) {
+  if (!purchases.length) return "No successful marketplace purchases yet.";
+  return purchases
+    .slice(0, 10)
+    .map((purchase) => {
+      const escapedName = escapeMarkdown(
+        purchase.itemName.replace(/\s+/g, " ").trim().slice(0, 100),
+      );
+      const name =
+        escapedName.length > 110
+          ? `${escapedName.slice(0, 109).replace(/\\$/, "")}…`
+          : escapedName;
+      return `${name}\n<@${purchase.userId}> • ${purchase.totalPrice.toLocaleString()} Alpha$`;
+    })
+    .join("\n\n");
+}
+
+export function buildPrivateMarketplaceHistoryReply(purchases: RecentPurchase[]) {
+  return {
+    content: formatMarketplaceHistory(purchases),
+    flags: MessageFlags.Ephemeral as const,
+    allowedMentions: { parse: [] as const },
+  };
 }
 
 export function buildNetworkChoiceRows(itemId: number) {
