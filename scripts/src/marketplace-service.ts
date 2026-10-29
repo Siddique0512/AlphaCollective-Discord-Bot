@@ -1,0 +1,673 @@
+import {
+  createHash,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  lte,
+  sum,
+} from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import {
+  alphaBalancesTable,
+  alphaBalanceTransactionsTable,
+  alphaMarketplaceCheckoutsTable,
+  alphaMarketplaceItemsTable,
+  alphaMarketplacePurchasesTable,
+  alphaMarketplaceSettingsTable,
+  db,
+  type AlphaMarketplaceItem,
+  type AlphaMarketplacePurchase,
+} from "@workspace/db";
+import type * as dbSchema from "@workspace/db/schema";
+import {
+  decryptAuctionWallet,
+  encryptAuctionWallet,
+  type AuctionWallet,
+  type WalletNetwork,
+} from "./auction-wallet";
+
+const maxAlphaBalance = 2_147_483_647;
+const checkoutLifetimeMs = 15 * 60 * 1000;
+
+export class MarketplaceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MarketplaceError";
+  }
+}
+
+export type MarketplaceDatabase = NodePgDatabase<typeof dbSchema>;
+
+export type CreateMarketplaceItemInput = {
+  guildId: string;
+  createdBy: string;
+  channelId: string;
+  name: string;
+  description: string | null;
+  price: number;
+  quantity: number | null;
+  awardRoleId: string | null;
+  chain: "ETH" | "SOL" | "BTC" | null;
+  roleGateId: string | null;
+  maxPerMember: number;
+  captchaHash: string | null;
+};
+
+export function validateMarketplaceItemInput(
+  input: CreateMarketplaceItemInput,
+) {
+  if (!input.name.trim() || input.name.trim().length > 100) {
+    throw new MarketplaceError("Item name must contain 1–100 characters.");
+  }
+  if (
+    !Number.isInteger(input.price) ||
+    input.price < 1 ||
+    input.price > maxAlphaBalance
+  ) {
+    throw new MarketplaceError(
+      `Price must be a whole Alpha$ amount from 1 to ${maxAlphaBalance.toLocaleString()}.`,
+    );
+  }
+  if (
+    input.quantity !== null &&
+    (!Number.isInteger(input.quantity) || input.quantity < 1)
+  ) {
+    throw new MarketplaceError("Quantity must be a positive whole number.");
+  }
+  if (
+    !Number.isInteger(input.maxPerMember) ||
+    input.maxPerMember < 1 ||
+    input.maxPerMember > 1_000
+  ) {
+    throw new MarketplaceError(
+      "Multiple-buy limit must be a whole number from 1 to 1,000.",
+    );
+  }
+  if (input.description && input.description.length > 1_000) {
+    throw new MarketplaceError("Description cannot exceed 1,000 characters.");
+  }
+  if (input.captchaHash !== null && !/^[a-f0-9]{64}$/.test(input.captchaHash)) {
+    throw new MarketplaceError("CAPTCHA configuration is invalid.");
+  }
+}
+
+export async function getMarketplaceSettings(
+  guildId: string,
+  database: MarketplaceDatabase = db,
+) {
+  const [settings] = await database
+    .select()
+    .from(alphaMarketplaceSettingsTable)
+    .where(eq(alphaMarketplaceSettingsTable.guildId, guildId))
+    .limit(1);
+  return settings;
+}
+
+export async function saveMarketplaceSettings(
+  guildId: string,
+  channelId: string,
+  headerMessageId: string,
+  database: MarketplaceDatabase = db,
+) {
+  const [settings] = await database
+    .insert(alphaMarketplaceSettingsTable)
+    .values({ guildId, channelId, headerMessageId, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: alphaMarketplaceSettingsTable.guildId,
+      set: { channelId, headerMessageId, updatedAt: new Date() },
+    })
+    .returning();
+  if (!settings) throw new MarketplaceError("Marketplace settings were not saved.");
+  return settings;
+}
+
+export async function createMarketplaceItem(
+  input: CreateMarketplaceItemInput,
+  database: MarketplaceDatabase = db,
+) {
+  validateMarketplaceItemInput(input);
+  const [item] = await database
+    .insert(alphaMarketplaceItemsTable)
+    .values({
+      ...input,
+      name: input.name.trim(),
+      description: input.description?.trim() || null,
+      status: "draft",
+    })
+    .returning();
+  if (!item) throw new MarketplaceError("Marketplace item could not be created.");
+  return item;
+}
+
+export async function activateMarketplaceItem(
+  guildId: string,
+  itemId: number,
+  messageId: string,
+  database: MarketplaceDatabase = db,
+) {
+  const [item] = await database
+    .update(alphaMarketplaceItemsTable)
+    .set({ messageId, status: "active", updatedAt: new Date() })
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.id, itemId),
+        eq(alphaMarketplaceItemsTable.status, "draft"),
+      ),
+    )
+    .returning();
+  if (!item) throw new MarketplaceError("Marketplace item could not be activated.");
+  return item;
+}
+
+export async function disableMarketplaceItem(
+  guildId: string,
+  itemId: number,
+  database: MarketplaceDatabase = db,
+) {
+  await database
+    .update(alphaMarketplaceItemsTable)
+    .set({ status: "disabled", updatedAt: new Date() })
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.id, itemId),
+        inArray(alphaMarketplaceItemsTable.status, ["draft", "active"]),
+      ),
+    );
+}
+
+export async function getMarketplaceItem(
+  guildId: string,
+  itemId: number,
+  database: MarketplaceDatabase = db,
+) {
+  const [item] = await database
+    .select()
+    .from(alphaMarketplaceItemsTable)
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.id, itemId),
+      ),
+    )
+    .limit(1);
+  return item;
+}
+
+export async function getMarketplaceCheckoutItem(
+  guildId: string,
+  checkoutId: string,
+  userId: string,
+  database: MarketplaceDatabase = db,
+) {
+  const [checkout] = await database
+    .select({
+      itemId: alphaMarketplaceCheckoutsTable.itemId,
+      status: alphaMarketplaceCheckoutsTable.status,
+    })
+    .from(alphaMarketplaceCheckoutsTable)
+    .where(
+      and(
+        eq(alphaMarketplaceCheckoutsTable.id, checkoutId),
+        eq(alphaMarketplaceCheckoutsTable.guildId, guildId),
+        eq(alphaMarketplaceCheckoutsTable.userId, userId),
+      ),
+    )
+    .limit(1);
+  if (!checkout) throw new MarketplaceError("This checkout is unavailable.");
+  const item = await getMarketplaceItem(guildId, checkout.itemId, database);
+  if (!item) throw new MarketplaceError("Marketplace item was not found.");
+  return { item, status: checkout.status };
+}
+
+export async function getActiveMarketplaceItems(
+  guildId: string,
+  database: MarketplaceDatabase = db,
+) {
+  return database
+    .select()
+    .from(alphaMarketplaceItemsTable)
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.status, "active"),
+      ),
+    )
+    .orderBy(alphaMarketplaceItemsTable.id);
+}
+
+export async function createMarketplaceCheckout(input: {
+  guildId: string;
+  itemId: number;
+  userId: string;
+  quantity: number;
+  wallet: AuctionWallet;
+  database?: MarketplaceDatabase;
+  now?: Date;
+}) {
+  const database = input.database ?? db;
+  if (!Number.isInteger(input.quantity) || input.quantity < 1) {
+    throw new MarketplaceError("Purchase quantity must be a positive whole number.");
+  }
+  const id = randomUUID();
+  const context = marketplaceWalletContext(input.guildId, id, input.userId);
+  const walletCiphertext = encryptAuctionWallet(input.wallet, context);
+  const now = input.now ?? new Date();
+  await expireMarketplaceCheckouts(now, database, input.guildId);
+  const expiresAt = new Date(now.getTime() + checkoutLifetimeMs);
+  const [checkout] = await database
+    .insert(alphaMarketplaceCheckoutsTable)
+    .values({
+      id,
+      guildId: input.guildId,
+      itemId: input.itemId,
+      userId: input.userId,
+      quantity: input.quantity,
+      walletNetwork: input.wallet.network,
+      walletCiphertext,
+      status: "pending",
+      createdAt: now,
+      expiresAt,
+    })
+    .returning({ id: alphaMarketplaceCheckoutsTable.id, expiresAt: alphaMarketplaceCheckoutsTable.expiresAt });
+  if (!checkout) throw new MarketplaceError("Secure checkout could not be created.");
+  return checkout;
+}
+
+export async function expireMarketplaceCheckouts(
+  now = new Date(),
+  database: MarketplaceDatabase = db,
+  guildId?: string,
+) {
+  const where = guildId
+    ? and(
+        eq(alphaMarketplaceCheckoutsTable.guildId, guildId),
+        eq(alphaMarketplaceCheckoutsTable.status, "pending"),
+        lte(alphaMarketplaceCheckoutsTable.expiresAt, now),
+      )
+    : and(
+        eq(alphaMarketplaceCheckoutsTable.status, "pending"),
+        lte(alphaMarketplaceCheckoutsTable.expiresAt, now),
+      );
+  const expired = await database
+    .update(alphaMarketplaceCheckoutsTable)
+    .set({ status: "expired", walletCiphertext: null })
+    .where(where)
+    .returning({ id: alphaMarketplaceCheckoutsTable.id });
+  return expired.length;
+}
+
+export async function confirmMarketplaceCheckout(input: {
+  guildId: string;
+  checkoutId: string;
+  userId: string;
+  now?: Date;
+  database?: MarketplaceDatabase;
+}) {
+  const database = input.database ?? db;
+  const now = input.now ?? new Date();
+  return database.transaction(async (tx) => {
+    const [checkout] = await tx
+      .select()
+      .from(alphaMarketplaceCheckoutsTable)
+      .where(
+        and(
+          eq(alphaMarketplaceCheckoutsTable.id, input.checkoutId),
+          eq(alphaMarketplaceCheckoutsTable.guildId, input.guildId),
+          eq(alphaMarketplaceCheckoutsTable.userId, input.userId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!checkout) throw new MarketplaceError("This checkout is unavailable.");
+
+    if (checkout.status === "completed") {
+      const [purchase] = await tx
+        .select()
+        .from(alphaMarketplacePurchasesTable)
+        .where(eq(alphaMarketplacePurchasesTable.checkoutId, checkout.id))
+        .limit(1);
+      if (!purchase) {
+        throw new MarketplaceError("Completed checkout has no purchase record; contact staff.");
+      }
+      const item = await getItemInTransaction(tx, input.guildId, checkout.itemId);
+      return { item, purchase, alreadyCompleted: true };
+    }
+    if (checkout.status !== "pending") {
+      throw new MarketplaceError("This checkout is no longer pending.");
+    }
+    if (checkout.expiresAt.getTime() <= now.getTime()) {
+      await tx
+        .update(alphaMarketplaceCheckoutsTable)
+        .set({ status: "expired", walletCiphertext: null })
+        .where(eq(alphaMarketplaceCheckoutsTable.id, checkout.id));
+      return { expired: true as const };
+    }
+
+    const item = await getItemInTransaction(tx, input.guildId, checkout.itemId, true);
+    if (item.status !== "active") {
+      throw new MarketplaceError("This item is no longer available.");
+    }
+    const totalPrice = item.price * checkout.quantity;
+    if (!Number.isSafeInteger(totalPrice) || totalPrice > maxAlphaBalance) {
+      throw new MarketplaceError("Purchase total exceeds the supported Alpha$ limit.");
+    }
+    if (item.quantity !== null && item.quantity < checkout.quantity) {
+      throw new MarketplaceError("There is not enough stock for that quantity.");
+    }
+
+    const [priorUnits] = await tx
+      .select({ quantity: sum(alphaMarketplacePurchasesTable.quantity) })
+      .from(alphaMarketplacePurchasesTable)
+      .where(
+        and(
+          eq(alphaMarketplacePurchasesTable.guildId, input.guildId),
+          eq(alphaMarketplacePurchasesTable.itemId, item.id),
+          eq(alphaMarketplacePurchasesTable.userId, input.userId),
+        ),
+      );
+    const alreadyBought = Number(priorUnits?.quantity ?? 0);
+    if (alreadyBought + checkout.quantity > item.maxPerMember) {
+      throw new MarketplaceError(
+        `This purchase would exceed your limit of ${item.maxPerMember} unit(s) for this item.`,
+      );
+    }
+
+    await tx
+      .insert(alphaBalancesTable)
+      .values({ guildId: input.guildId, userId: input.userId, balance: 0 })
+      .onConflictDoNothing();
+    const balanceKey = and(
+      eq(alphaBalancesTable.guildId, input.guildId),
+      eq(alphaBalancesTable.userId, input.userId),
+    );
+    const [balance] = await tx
+      .select()
+      .from(alphaBalancesTable)
+      .where(balanceKey)
+      .for("update")
+      .limit(1);
+    if (!balance) throw new MarketplaceError("Your Alpha$ balance could not be loaded.");
+    if (balance.balance < totalPrice) {
+      throw new MarketplaceError(
+        `Insufficient available Alpha$. This purchase costs ${totalPrice.toLocaleString()} Alpha$.`,
+      );
+    }
+    const balanceAfter = balance.balance - totalPrice;
+    const [updatedBalance] = await tx
+      .update(alphaBalancesTable)
+      .set({ balance: balanceAfter })
+      .where(and(balanceKey, gte(alphaBalancesTable.balance, totalPrice)))
+      .returning({ balance: alphaBalancesTable.balance });
+    if (!updatedBalance) {
+      throw new MarketplaceError("Alpha$ balance changed; please try again.");
+    }
+
+    await tx.insert(alphaBalanceTransactionsTable).values({
+      guildId: input.guildId,
+      userId: input.userId,
+      actorId: "system:marketplace",
+      direction: "remove",
+      amount: totalPrice,
+      balanceBefore: balance.balance,
+      balanceAfter,
+      reason: `Marketplace item #${item.id} checkout ${checkout.id}`,
+    });
+
+    const remaining = item.quantity === null ? null : item.quantity - checkout.quantity;
+    const [updatedItem] = await tx
+      .update(alphaMarketplaceItemsTable)
+      .set({
+        quantity: remaining,
+        status: remaining === 0 ? "sold_out" : "active",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(alphaMarketplaceItemsTable.guildId, input.guildId),
+          eq(alphaMarketplaceItemsTable.id, item.id),
+          eq(alphaMarketplaceItemsTable.status, "active"),
+        ),
+      )
+      .returning();
+    if (!updatedItem) throw new MarketplaceError("Item stock could not be updated.");
+
+    if (!checkout.walletCiphertext) {
+      throw new MarketplaceError("Secure wallet data is missing; no purchase was completed.");
+    }
+    const [purchase] = await tx
+      .insert(alphaMarketplacePurchasesTable)
+      .values({
+        guildId: input.guildId,
+        itemId: item.id,
+        checkoutId: checkout.id,
+        userId: input.userId,
+        quantity: checkout.quantity,
+        unitPrice: item.price,
+        totalPrice,
+        walletNetwork: checkout.walletNetwork,
+        walletCiphertext: checkout.walletCiphertext,
+        awardRoleId: item.awardRoleId,
+        roleStatus: item.awardRoleId ? "pending" : "not_required",
+        createdAt: now,
+      })
+      .returning();
+    if (!purchase) throw new MarketplaceError("Purchase record could not be saved.");
+
+    await tx
+      .update(alphaMarketplaceCheckoutsTable)
+      .set({ status: "completed", walletCiphertext: null })
+      .where(eq(alphaMarketplaceCheckoutsTable.id, checkout.id));
+    return { item: updatedItem, purchase, alreadyCompleted: false };
+  }).then((result) => {
+    if ("expired" in result && result.expired) {
+      throw new MarketplaceError("This checkout expired. Start a new purchase.");
+    }
+    return result;
+  });
+}
+
+async function getItemInTransaction(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  guildId: string,
+  itemId: number,
+  lock = false,
+) {
+  let query = tx
+    .select()
+    .from(alphaMarketplaceItemsTable)
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.id, itemId),
+      ),
+    )
+    .limit(1);
+  if (lock) query = query.for("update") as typeof query;
+  const [item] = await query;
+  if (!item) throw new MarketplaceError("Marketplace item was not found.");
+  return item;
+}
+
+export async function cancelMarketplaceCheckout(input: {
+  guildId: string;
+  checkoutId: string;
+  userId: string;
+  database?: MarketplaceDatabase;
+}) {
+  const database = input.database ?? db;
+  const [checkout] = await database
+    .update(alphaMarketplaceCheckoutsTable)
+    .set({ status: "cancelled", walletCiphertext: null })
+    .where(
+      and(
+        eq(alphaMarketplaceCheckoutsTable.id, input.checkoutId),
+        eq(alphaMarketplaceCheckoutsTable.guildId, input.guildId),
+        eq(alphaMarketplaceCheckoutsTable.userId, input.userId),
+        eq(alphaMarketplaceCheckoutsTable.status, "pending"),
+      ),
+    )
+    .returning({ id: alphaMarketplaceCheckoutsTable.id });
+  return Boolean(checkout);
+}
+
+export async function listRecentMarketplacePurchases(
+  guildId: string,
+  database: MarketplaceDatabase = db,
+) {
+  return database
+    .select({
+      itemName: alphaMarketplaceItemsTable.name,
+      userId: alphaMarketplacePurchasesTable.userId,
+      totalPrice: alphaMarketplacePurchasesTable.totalPrice,
+      createdAt: alphaMarketplacePurchasesTable.createdAt,
+    })
+    .from(alphaMarketplacePurchasesTable)
+    .innerJoin(
+      alphaMarketplaceItemsTable,
+      eq(alphaMarketplacePurchasesTable.itemId, alphaMarketplaceItemsTable.id),
+    )
+    .where(eq(alphaMarketplacePurchasesTable.guildId, guildId))
+    .orderBy(desc(alphaMarketplacePurchasesTable.createdAt), desc(alphaMarketplacePurchasesTable.id))
+    .limit(5);
+}
+
+export async function listMarketplacePurchaseHistory(
+  guildId: string,
+  itemId?: number,
+  limit = 20,
+  database: MarketplaceDatabase = db,
+) {
+  const filter = itemId === undefined
+    ? eq(alphaMarketplacePurchasesTable.guildId, guildId)
+    : and(
+        eq(alphaMarketplacePurchasesTable.guildId, guildId),
+        eq(alphaMarketplacePurchasesTable.itemId, itemId),
+      );
+  return database
+    .select({
+      id: alphaMarketplacePurchasesTable.id,
+      itemName: alphaMarketplaceItemsTable.name,
+      userId: alphaMarketplacePurchasesTable.userId,
+      quantity: alphaMarketplacePurchasesTable.quantity,
+      totalPrice: alphaMarketplacePurchasesTable.totalPrice,
+      roleStatus: alphaMarketplacePurchasesTable.roleStatus,
+      createdAt: alphaMarketplacePurchasesTable.createdAt,
+    })
+    .from(alphaMarketplacePurchasesTable)
+    .innerJoin(
+      alphaMarketplaceItemsTable,
+      eq(alphaMarketplacePurchasesTable.itemId, alphaMarketplaceItemsTable.id),
+    )
+    .where(filter)
+    .orderBy(desc(alphaMarketplacePurchasesTable.createdAt), desc(alphaMarketplacePurchasesTable.id))
+    .limit(Math.max(1, Math.min(50, limit)));
+}
+
+export async function getMarketplacePurchase(
+  guildId: string,
+  purchaseId: number,
+  database: MarketplaceDatabase = db,
+) {
+  const [purchase] = await database
+    .select()
+    .from(alphaMarketplacePurchasesTable)
+    .where(
+      and(
+        eq(alphaMarketplacePurchasesTable.guildId, guildId),
+        eq(alphaMarketplacePurchasesTable.id, purchaseId),
+      ),
+    )
+    .limit(1);
+  return purchase;
+}
+
+export async function getMarketplacePurchaseWallet(
+  guildId: string,
+  purchaseId: number,
+  database: MarketplaceDatabase = db,
+) {
+  const purchase = await getMarketplacePurchase(guildId, purchaseId, database);
+  if (!purchase) throw new MarketplaceError("Marketplace purchase was not found.");
+  const context = marketplaceWalletContext(
+    purchase.guildId,
+    purchase.checkoutId,
+    purchase.userId,
+  );
+  return decryptAuctionWallet(purchase.walletCiphertext, context);
+}
+
+export async function setMarketplaceRoleStatus(
+  guildId: string,
+  purchaseId: number,
+  status: "assigned" | "failed",
+  database: MarketplaceDatabase = db,
+) {
+  await database
+    .update(alphaMarketplacePurchasesTable)
+    .set({ roleStatus: status })
+    .where(
+      and(
+        eq(alphaMarketplacePurchasesTable.guildId, guildId),
+        eq(alphaMarketplacePurchasesTable.id, purchaseId),
+      ),
+    );
+}
+
+export function marketplaceWalletContext(
+  guildId: string,
+  checkoutId: string,
+  userId: string,
+) {
+  return JSON.stringify(["marketplace", guildId, checkoutId, userId]);
+}
+
+export function hasMarketplaceRoleGate(
+  memberRoleIds: Iterable<string>,
+  requiredRoleId: string | null,
+) {
+  return requiredRoleId === null || new Set(memberRoleIds).has(requiredRoleId);
+}
+
+export function toWalletNetwork(chain: string | null): WalletNetwork | null {
+  if (chain === "ETH") return "evm";
+  if (chain === "SOL") return "solana";
+  if (chain === "BTC") return "btc";
+  return null;
+}
+
+export function marketplaceCheckoutCost(
+  item: Pick<AlphaMarketplaceItem, "price">,
+  quantity: number,
+) {
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    throw new MarketplaceError("Purchase quantity must be a positive whole number.");
+  }
+  const total = item.price * quantity;
+  if (!Number.isSafeInteger(total) || total > maxAlphaBalance) {
+    throw new MarketplaceError("Purchase total exceeds the supported Alpha$ limit.");
+  }
+  return total;
+}
+
+export function hashMarketplaceCaptcha(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function matchesMarketplaceCaptcha(input: string, expectedHash: string) {
+  if (!/^\d{6}$/.test(input) || !/^[a-f0-9]{64}$/.test(expectedHash)) {
+    return false;
+  }
+  const candidate = Buffer.from(hashMarketplaceCaptcha(input), "hex");
+  const expected = Buffer.from(expectedHash, "hex");
+  return timingSafeEqual(candidate, expected);
+}
+
+export type MarketplacePurchaseRecord = AlphaMarketplacePurchase;

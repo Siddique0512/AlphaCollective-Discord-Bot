@@ -25,3 +25,4 @@ export * from "./alpha-mint-alerts";
 export * from "./alpha-mint-quality";
 export * from "./alpha-chat-rewards";
 export * from "./alpha-tessera-daily-mints";
+export * from "./alpha-marketplace";

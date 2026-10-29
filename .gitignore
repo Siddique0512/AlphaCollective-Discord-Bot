@@ -63,4 +63,5 @@ Thumbs.db
 *.pgdump
 *.backup
 *.sql
+!docs/sql/alpha-marketplace.sql
 *.sql.gz

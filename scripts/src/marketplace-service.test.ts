@@ -1,0 +1,326 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { after, test } from "node:test";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { pool } from "@workspace/db";
+import * as dbSchema from "@workspace/db/schema";
+import {
+  activateMarketplaceItem,
+  confirmMarketplaceCheckout,
+  createMarketplaceCheckout,
+  createMarketplaceItem,
+  expireMarketplaceCheckouts,
+  getMarketplaceItem,
+  getMarketplaceSettings,
+  getMarketplacePurchaseWallet,
+  listMarketplacePurchaseHistory,
+  listRecentMarketplacePurchases,
+  setMarketplaceRoleStatus,
+  saveMarketplaceSettings,
+} from "./marketplace-service";
+
+after(() => pool.end());
+
+const testWallet = {
+  network: "evm" as const,
+  address: "0x0000000000000000000000000000000000000001",
+};
+
+test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated", async (t) => {
+  assert.notEqual(process.env.NODE_ENV, "production", "Marketplace test must never write in production.");
+  const schema = `market_test_${randomUUID().replaceAll("-", "")}`;
+  const originalSessionSecret = process.env.SESSION_SECRET;
+  process.env.SESSION_SECRET = randomBytes(32).toString("base64url");
+  const control = await pool.connect();
+  const clients: Array<typeof control> = [];
+  let created = false;
+
+  try {
+    await control.query(`CREATE SCHEMA "${schema}"`);
+    created = true;
+    await control.query(`CREATE TABLE "${schema}".alpha_balances (LIKE public.alpha_balances INCLUDING ALL)`);
+    await control.query(
+      `CREATE TABLE "${schema}".alpha_balance_transactions (LIKE public.alpha_balance_transactions INCLUDING ALL)`,
+    );
+    await control.query(`CREATE SEQUENCE "${schema}".market_test_ledger_id`);
+    await control.query(
+      `ALTER TABLE "${schema}".alpha_balance_transactions
+       ALTER COLUMN id SET DEFAULT nextval('"${schema}".market_test_ledger_id'::regclass)`,
+    );
+
+    const migration = await readFile(
+      new URL("../../docs/sql/alpha-marketplace.sql", import.meta.url),
+      "utf8",
+    );
+    const isolatedMigration = migration.replaceAll(
+      "public.",
+      `"${schema}".`,
+    );
+    await control.query(isolatedMigration);
+
+    const tables = [
+      "alpha_marketplace_settings",
+      "alpha_marketplace_purchases",
+      "alpha_marketplace_checkouts",
+      "alpha_marketplace_items",
+      "alpha_balance_transactions",
+      "alpha_balances",
+    ] as const;
+    for (let index = 0; index < 3; index += 1) {
+      const connection = await pool.connect();
+      clients.push(connection);
+      await connection.query("SELECT set_config('search_path', $1, false)", [
+        `"${schema}",pg_catalog`,
+      ]);
+    }
+    const databases = clients.map((connection) =>
+      drizzle(connection, { schema: dbSchema }),
+    );
+    const reset = async () => {
+      await control.query(
+        `TRUNCATE ${tables.map((table) => `"${schema}".${table}`).join(", ")} RESTART IDENTITY`,
+      );
+    };
+    const rows = async (table: (typeof tables)[number]) => {
+      assert.ok(tables.includes(table));
+      return (
+        await control.query(`SELECT * FROM "${schema}".${table}`)
+      ).rows as Array<Record<string, unknown>>;
+    };
+    const seedBalance = async (userId: string, balance: number) => {
+      await control.query(
+        `INSERT INTO "${schema}".alpha_balances(guild_id,user_id,balance)
+         VALUES ('isolated-market','${userId}',${balance})`,
+      );
+    };
+    const addItem = async (
+      options: {
+        name?: string;
+        price?: number;
+        quantity?: number | null;
+        maxPerMember?: number;
+        awardRoleId?: string | null;
+        databaseIndex?: number;
+      } = {},
+    ) => {
+      const item = await createMarketplaceItem(
+        {
+          guildId: "isolated-market",
+          createdBy: "staff",
+          channelId: "market-channel",
+          name: options.name ?? "Test Item",
+          description: null,
+          price: options.price ?? 10,
+          quantity: options.quantity ?? null,
+          awardRoleId: options.awardRoleId ?? null,
+          chain: null,
+          roleGateId: null,
+          maxPerMember: options.maxPerMember ?? 1,
+          captchaHash: null,
+        },
+        databases[options.databaseIndex ?? 0]!,
+      );
+      return activateMarketplaceItem(
+        "isolated-market",
+        item.id,
+        `message-${item.id}`,
+        databases[options.databaseIndex ?? 0]!,
+      );
+    };
+    const checkout = (
+      itemId: number,
+      userId: string,
+      quantity = 1,
+      worker = 0,
+      now?: Date,
+    ) =>
+      createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId,
+        userId,
+        quantity,
+        wallet: testWallet,
+        database: databases[worker]!,
+        now,
+      });
+    const confirm = (checkoutId: string, userId: string, worker = 0, now?: Date) =>
+      confirmMarketplaceCheckout({
+        guildId: "isolated-market",
+        checkoutId,
+        userId,
+        database: databases[worker]!,
+        now,
+      });
+
+    await t.test("a purchase debits Alpha$, journals once, stores an encrypted wallet, and survives duplicate confirm", async () => {
+      await reset();
+      await seedBalance("buyer", 100);
+      const item = await addItem({
+        name: "Role Item",
+        quantity: 2,
+        maxPerMember: 2,
+        awardRoleId: "vip-role",
+      });
+      assert.equal((await getMarketplaceItem("isolated-market", item.id, databases[1]!))?.name, "Role Item");
+      await saveMarketplaceSettings(
+        "isolated-market",
+        "market-channel",
+        "header-message",
+        databases[0]!,
+      );
+      assert.equal(
+        (await getMarketplaceSettings("isolated-market", databases[1]!))?.headerMessageId,
+        "header-message",
+      );
+      const pending = await checkout(item.id, "buyer");
+      const first = await confirm(pending.id, "buyer");
+      assert.equal(first.purchase.totalPrice, 10);
+      assert.equal(first.item.quantity, 1);
+      assert.equal(first.purchase.roleStatus, "pending");
+
+      const second = await confirm(pending.id, "buyer", 1);
+      assert.equal(second.alreadyCompleted, true);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+      assert.equal((await rows("alpha_balance_transactions")).length, 1);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+      assert.equal((await rows("alpha_marketplace_items"))[0]?.quantity, 1);
+
+      const purchase = first.purchase;
+      const rawCiphertext = (await rows("alpha_marketplace_purchases"))[0]?.wallet_ciphertext;
+      assert.equal(String(rawCiphertext).includes(testWallet.address), false);
+      assert.deepEqual(
+        await getMarketplacePurchaseWallet("isolated-market", purchase.id, databases[0]!),
+        testWallet,
+      );
+      await setMarketplaceRoleStatus("isolated-market", purchase.id, "failed", databases[0]!);
+      assert.equal((await rows("alpha_marketplace_purchases"))[0]?.role_status, "failed");
+      await setMarketplaceRoleStatus("isolated-market", purchase.id, "assigned", databases[0]!);
+      assert.equal((await rows("alpha_marketplace_purchases"))[0]?.role_status, "assigned");
+    });
+
+    await t.test("insufficient Alpha$ and ledger failures roll back balance, stock, and purchase records", async () => {
+      await reset();
+      await seedBalance("poor", 5);
+      const item = await addItem({ quantity: 3, price: 10 });
+      const checkoutA = await checkout(item.id, "poor");
+      await assert.rejects(confirm(checkoutA.id, "poor"), /Insufficient available Alpha/);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 5);
+      assert.equal((await rows("alpha_marketplace_items"))[0]?.quantity, 3);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 0);
+
+      await seedBalance("buyer", 100);
+      const checkoutB = await checkout(item.id, "buyer");
+      await control.query(
+        `ALTER TABLE "${schema}".alpha_balance_transactions
+         ADD CONSTRAINT reject_marketplace_test CHECK (actor_id <> 'system:marketplace')`,
+      );
+      await assert.rejects(confirm(checkoutB.id, "buyer"));
+      assert.equal((await rows("alpha_balances")).find((row) => row.user_id === "buyer")?.balance, 100);
+      assert.equal((await rows("alpha_marketplace_items"))[0]?.quantity, 3);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 0);
+      assert.equal((await rows("alpha_marketplace_checkouts")).find((row) => row.id === checkoutB.id)?.status, "pending");
+
+      await control.query(
+        `ALTER TABLE "${schema}".alpha_balance_transactions DROP CONSTRAINT reject_marketplace_test`,
+      );
+      await confirm(checkoutB.id, "buyer");
+      assert.equal((await rows("alpha_balances")).find((row) => row.user_id === "buyer")?.balance, 90);
+    });
+
+    await t.test("buyer limit and finite stock stay correct under concurrent confirmations", async () => {
+      await reset();
+      await seedBalance("same-buyer", 100);
+      const limited = await addItem({ quantity: 10, maxPerMember: 1 });
+      const first = await checkout(limited.id, "same-buyer", 1, 0);
+      const second = await checkout(limited.id, "same-buyer", 1, 1);
+      await confirm(first.id, "same-buyer", 0);
+      await assert.rejects(confirm(second.id, "same-buyer", 1), /exceed your limit/);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+
+      await reset();
+      await seedBalance("buyer-a", 100);
+      await seedBalance("buyer-b", 100);
+      const oneUnit = await addItem({ quantity: 1, maxPerMember: 5 });
+      const checkoutA = await checkout(oneUnit.id, "buyer-a", 1, 0);
+      const checkoutB = await checkout(oneUnit.id, "buyer-b", 1, 1);
+      const outcomes = await Promise.allSettled([
+        confirm(checkoutA.id, "buyer-a", 0),
+        confirm(checkoutB.id, "buyer-b", 1),
+      ]);
+      assert.equal(outcomes.filter((result) => result.status === "fulfilled").length, 1);
+      assert.equal(outcomes.filter((result) => result.status === "rejected").length, 1);
+      assert.equal((await rows("alpha_marketplace_items"))[0]?.quantity, 0);
+      assert.equal((await rows("alpha_marketplace_items"))[0]?.status, "sold_out");
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+      assert.equal(
+        (await rows("alpha_balance_transactions")).reduce(
+          (total, row) => total + Number(row.amount),
+          0,
+        ),
+        10,
+      );
+    });
+
+    await t.test("unlimited stock remains active and recent buyer summary is newest-first, limited to five", async () => {
+      await reset();
+      const item = await addItem({ quantity: null, maxPerMember: 10 });
+      for (let index = 0; index < 6; index += 1) {
+        const userId = `buyer-${index}`;
+        await seedBalance(userId, 100);
+        const now = new Date(Date.UTC(2026, 0, 1, 0, 0, index));
+        const pending = await checkout(item.id, userId, 1, index % 3, now);
+        const result = await confirm(pending.id, userId, index % 3, now);
+        assert.equal(result.item.quantity, null);
+        assert.equal(result.item.status, "active");
+      }
+      const recent = await listRecentMarketplacePurchases("isolated-market", databases[0]!);
+      assert.equal(recent.length, 5);
+      assert.equal(recent[0]?.userId, "buyer-5");
+      assert.equal(recent[4]?.userId, "buyer-1");
+      const history = await listMarketplacePurchaseHistory("isolated-market", item.id, 50, databases[0]!);
+      assert.equal(history.length, 6);
+    });
+
+    await t.test("expired checkouts cannot be paid and are marked expired", async () => {
+      await reset();
+      await seedBalance("buyer", 100);
+      const item = await addItem({ quantity: 1 });
+      const start = new Date("2026-01-01T00:00:00Z");
+      const pending = await checkout(item.id, "buyer", 1, 0, start);
+      await assert.rejects(
+        confirm(pending.id, "buyer", 0, new Date(start.getTime() + 16 * 60 * 1000)),
+        /checkout expired/i,
+      );
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 100);
+      assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.status, "expired");
+      assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.wallet_ciphertext, null);
+    });
+
+    await t.test("checkout maintenance erases expired pending wallet ciphertext", async () => {
+      await reset();
+      await seedBalance("buyer", 100);
+      const item = await addItem({ quantity: 1 });
+      const start = new Date("2026-01-01T00:00:00Z");
+      await checkout(item.id, "buyer", 1, 0, start);
+      const expiredCount = await expireMarketplaceCheckouts(
+        new Date(start.getTime() + 16 * 60 * 1000),
+        databases[0]!,
+        "isolated-market",
+      );
+      assert.equal(expiredCount, 1);
+      assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.status, "expired");
+      assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.wallet_ciphertext, null);
+    });
+  } finally {
+    for (const connection of clients) {
+      await connection.query("RESET search_path").catch(() => undefined);
+      connection.release();
+    }
+    if (created) await control.query(`DROP SCHEMA "${schema}" CASCADE`);
+    control.release();
+    if (originalSessionSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = originalSessionSecret;
+  }
+});

@@ -73,6 +73,14 @@ import {
   raidsLeaderboardButtonPrefix,
   registerRaidsLeaderboardCommand,
 } from "./raids-leaderboard";
+import {
+  handleMarketplaceButton,
+  handleMarketplaceCommand,
+  handleMarketplaceModal,
+  marketplaceButtonPrefix,
+  registerMarketplaceCommand,
+  startMarketplaceMaintenance,
+} from "./marketplace-discord";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -97,6 +105,7 @@ let stopRaidMaintenance: (() => void) | undefined;
 let stopMintAlerts: (() => Promise<void>) | undefined;
 let stopChatRewards: (() => Promise<void>) | undefined;
 let stopTesseraDailyMints: (() => Promise<void>) | undefined;
+let stopMarketplaceMaintenance: (() => void) | undefined;
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
 
@@ -538,6 +547,36 @@ async function main() {
 
     if (
       interaction.isChatInputCommand() &&
+      interaction.commandName === "marketplace"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleMarketplaceCommand(interaction, client, guildId, logger),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${marketplaceButtonPrefix}:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleMarketplaceButton(interaction, client, guildId, logger),
+      );
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId.startsWith(`${marketplaceButtonPrefix}:form:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleMarketplaceModal(interaction, guildId),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
       interaction.commandName === "raid"
     ) {
       dispatchInteraction(interaction, () =>
@@ -748,6 +787,15 @@ async function main() {
   await reconcileEmbedCommands();
   await registerAuctionCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /auction command.");
+  try {
+    await registerMarketplaceCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /marketplace command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not register /marketplace; other command definitions were preserved.",
+    );
+  }
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
   try {
@@ -778,6 +826,7 @@ async function main() {
   }
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
   stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
+  stopMarketplaceMaintenance = startMarketplaceMaintenance(logger);
   // Optional provider failures must not take balances, auctions, or raids offline.
   try {
     stopMintAlerts = await startMintAlerts(client, pool, guildId, logger);
@@ -795,6 +844,7 @@ function shutdown(signal: string): Promise<void> {
     gatewayStartupAbort.abort();
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
+    stopMarketplaceMaintenance?.();
     await stopMintAlerts?.();
     await stopTesseraDailyMints?.();
     await client.destroy();
