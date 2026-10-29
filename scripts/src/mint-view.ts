@@ -23,7 +23,7 @@ function walletLine(
   const label = classification === "Degen" || classification === "Sniper"
     ? classification : "Wallet";
   // The full address exists only in the clickable explorer destination.
-  return `${label} - ""[${shortened}](${explorer})""`;
+  return `${label} - [${shortened}](${explorer})`;
 }
 
 function walletCoverage(alert: MintAlert): string {
@@ -81,19 +81,29 @@ export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
     if (walletLines.length >= Math.min(PREFERRED_WALLET_COUNT, MAX_WALLET_COUNT)) break;
   }
   const description = [
-    "**Mint Wallets**",
-    walletLines.length ? walletLines.join("\n") :
-      alert.wallets.length ? "Wallet details unavailable." : "No wallets detected in this alert.",
-    "**⏱️ Wallet Coverage**",
-    walletCoverage(alert),
+    [
+      "**Mint Wallets**",
+      walletLines.length ? walletLines.join("\n") :
+        alert.wallets.length ? "Wallet details unavailable." : "No wallets detected in this alert.",
+    ].join("\n"),
+    [
+      "**⏱️ Wallet Coverage**",
+      walletCoverage(alert),
+    ].join("\n"),
     `**🔥 ${escapeMarkdown(insight(alert))}**`,
-    "**💰 Floor Price**",
-    floorPrice(alert),
-    "**🎟️ Mint Progress**",
-    escapeMarkdown(alert.progress ?? "Unavailable (verified mint progress unavailable)"),
-    "**⛓️ Chain**",
-    chainLabel(alert.chain),
-  ].join("\n");
+    [
+      "**💰 Floor Price**",
+      floorPrice(alert),
+    ].join("\n"),
+    [
+      "**🎟️ Mint Progress**",
+      escapeMarkdown(alert.progress ?? "Unavailable (verified mint progress unavailable)"),
+    ].join("\n"),
+    [
+      "**⛓️ Chain**",
+      chainLabel(alert.chain),
+    ].join("\n"),
+  ].join("\n\n");
   if (description.length > 4096) {
     throw new Error("Mint alert exceeds Discord's embed limit; refusing to send an oversized embed.");
   }
