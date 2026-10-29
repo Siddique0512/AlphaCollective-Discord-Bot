@@ -1,7 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
   escapeMarkdown, type MessageCreateOptions } from "discord.js";
 import { embedBorderColor } from "./embed-theme";
-import { mintRoleId, type MintAlert } from "./mint-provider";
+import { mintRoleId, type MintAlert, type MintWalletClassification } from "./mint-provider";
 import { walletExplorer } from "./mint-policy";
 
 function utcTimestamp(seconds: number): string | undefined {
@@ -10,12 +10,18 @@ function utcTimestamp(seconds: number): string | undefined {
   return date.toISOString().slice(0, 19).replace("T", " ") + " UTC";
 }
 
-function walletLine(chain: string, address: string): string | undefined {
+function walletLine(
+  chain: string,
+  address: string,
+  classification: MintWalletClassification | undefined,
+): string | undefined {
   const explorer = walletExplorer(chain, address);
   if (!explorer) return;
   const shortened = `${address.slice(0, 6)}.....${address.slice(-8)}`;
+  const label = classification === "Degen" || classification === "Sniper"
+    ? classification : "Wallet";
   // The full address exists only in the clickable explorer destination.
-  return `Wallet - [\`${shortened}\`](${explorer})`;
+  return `${label} - [\`${shortened}\`](${explorer})`;
 }
 
 function walletCoverage(alert: MintAlert): string {
@@ -33,8 +39,11 @@ function walletCoverage(alert: MintAlert): string {
 function floorPrice(alert: MintAlert): string {
   const match = alert.floor?.match(/^(\d+(?:\.\d+)?)\s+([A-Z0-9]{1,20})$/i);
   if (!match) return "Unavailable (no verified floor price)";
-  // No verified ETH/USD quote is available in the existing alert data.
-  return `${escapeMarkdown(match[1]!)} ${escapeMarkdown(match[2]!)} (≈ USD unavailable)`;
+  const usd = typeof alert.floorUsd === "number" && Number.isFinite(alert.floorUsd) &&
+    alert.floorUsd > 0 ? `≈ $${alert.floorUsd.toLocaleString("en-US", {
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    })}` : "≈ USD unavailable";
+  return `${escapeMarkdown(match[1]!)} ${escapeMarkdown(match[2]!)} (${usd})`;
 }
 
 function chainLabel(chain: string): string {
@@ -57,7 +66,7 @@ function insight(alert: MintAlert): string {
 
 export function buildMintAlert(alert: MintAlert): MessageCreateOptions {
   const walletLines = [...new Set(alert.wallets)]
-    .map(wallet => walletLine(alert.chain, wallet))
+    .map(wallet => walletLine(alert.chain, wallet, alert.walletClassifications?.[wallet]))
     .filter((line): line is string => !!line);
   const description = [
     "**Mint Wallets**",

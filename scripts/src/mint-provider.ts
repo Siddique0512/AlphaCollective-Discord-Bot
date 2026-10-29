@@ -63,6 +63,7 @@ export interface MintEvent {
   chain: string; slug: string; contract: string; wallet: string;
   timestamp: number; identifier: string;
 }
+export type MintWalletClassification = "Degen" | "Sniper" | "Wallet";
 export function parseMintEvent(value: unknown): MintEvent | undefined {
   const event = object(value);
   const nft = object(event.nft);
@@ -89,6 +90,8 @@ export interface MintAlert {
   activeListings: number; totalSupply: number; listingPercent: number;
   openseaUrl: string; mintUrl?: string; twitterUrl?: string; logoUrl?: string;
   tier?: string; floor?: string; progress?: string;
+  floorUsd?: number;
+  walletClassifications?: Record<string, MintWalletClassification>;
   activity?: { window: string; sales: number; volume: number; symbol: string };
   walletHistory?: Record<string, WalletHistory>;
   deliveryId?: string;

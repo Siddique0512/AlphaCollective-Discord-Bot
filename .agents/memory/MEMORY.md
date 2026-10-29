@@ -4,7 +4,7 @@
 - [Alpha$ raid policy](alpha-raid-policy.md) — Mint only staff-approved rewards within each raid’s pool cap; direct X links require manual verification unless X API is connected.
 - [Hosting handoff](alpha-hosting-handoff.md) — Development holds real economy data; first publishing needs a frozen full-data copy and exclusive Discord gateway ownership.
 - [Discord command comparisons](discord-command-comparisons.md) — Serialize nested builders before comparing live definitions; normalize omitted API defaults to avoid false drift.
-- [Mint alert policy](alpha-mint-policy.md) — OpenSea-backed Ethereum, Robinhood and Ink alerts must exclude low-offer and disabled collections; never imply offer counts prove safety.
+- [Mint alert policy](alpha-mint-policy.md) — Preserve OpenSea safeguards; use neutral wallet labels when chain-specific history or verified launch timing is unavailable.
 - [Database schema diff safety](database-schema-diff-safety.md) — Review economy key/sequence drift; table-filtered Drizzle pushes can still propose unrelated sequence drops.
 - [Auction wallet protection](auction-wallet-protection.md) — Keep receiving wallets private, preserve legacy bids and retain encryption-key continuity across hosting changes.
 - [Auction banner source](auction-banner-policy.md) — Winner announcements and winning-bid details reuse the saved auction image, with no X lookup or token.

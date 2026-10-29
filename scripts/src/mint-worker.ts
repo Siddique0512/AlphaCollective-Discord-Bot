@@ -9,6 +9,7 @@ import { buildMintAlert } from "./mint-view";
 import { requireQualityPass } from "./mint-quality";
 import { GoPlusNftRiskSource, QualityMintProvider } from "./mint-quality-provider";
 import { MintQualityStore } from "./mint-quality-store";
+import { MintAlertIntelligence } from "./mint-intelligence";
 
 interface Provider {
   events(after: number, before: number, next?: string, signal?: AbortSignal):
@@ -130,12 +131,14 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
   const quality = new MintQualityStore(pool, guildId);
   await quality.policy(); // Missing schema/invalid configuration disables alerts, not other commands.
   const provider = new QualityMintProvider(opensea, new GoPlusNftRiskSource(), quality);
+  const intelligence = new MintAlertIntelligence();
   const send = async (alert: MintAlert) => {
     const channel = await destination();
     requireQualityPass(alert);
     const nonce = createHash("sha256").update(`${guildId}:${alert.deliveryId}`)
       .digest("hex").slice(0, 24);
-    const message = await channel.send({ ...buildMintAlert(alert), nonce, enforceNonce: true });
+    const displayAlert = await intelligence.enrich(alert);
+    const message = await channel.send({ ...buildMintAlert(displayAlert), nonce, enforceNonce: true });
     return message.id;
   };
   const poller = new MintPoller(provider, store, send, logger, undefined,

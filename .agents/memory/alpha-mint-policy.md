@@ -44,3 +44,17 @@ eligibility rules. Never describe passing the offer threshold as scam screening
 or invent grades, wallet performance, live mint destinations or supply caps to
 match the reference screenshot. Follow the delivery/recovery limits documented
 in `docs/mint-alerts.md` before changing duplicate-alert behavior.
+
+**Observed wallet-history provider limitation (2026-10-29):** Ethereum
+Blockscout's V2 address token-transfer endpoint returned structured data in this
+workspace. The Robinhood Chain Blockscout endpoint returned a Cloudflare challenge,
+and OpenSea's account-events endpoint returned 404; neither is currently a
+verified substitute for missing Robinhood wallet history.
+
+**Why:** A blocked or unavailable history endpoint cannot substantiate a wallet
+label, and a collection's current mint time does not prove early behavior across
+prior launches.
+
+**How to apply:** Use `Wallet` unless chain-specific evidence is available.
+Do not label a wallet `Sniper` without verified launch-start evidence across
+multiple launches; keep provider failures non-blocking for mint alerts.

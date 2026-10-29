@@ -327,6 +327,16 @@ test("mint embed has only the requested sections in order and removes safety/con
   assert.equal(walletExplorer("unknown", wallet), undefined);
   assert.equal(walletExplorer("ink", "invalid"), undefined);
 });
+test("verified wallet classification and ETH/USD estimate appear only when evidence is supplied", () => {
+  const embed = JSON.parse(JSON.stringify(buildMintAlert({
+    ...alert,
+    floor: "0.000359 ETH",
+    floorUsd: 1.08,
+    walletClassifications: { [wallet]: "Degen" },
+  }).embeds?.[0]));
+  assert.ok(embed.description.includes(`Degen - [\`0xbbbb.....bbbbbbbb\`](https://explorer.inkonchain.com/address/${wallet})`));
+  assert.ok(embed.description.includes("0.000359 ETH (≈ $1.08)"));
+});
 test("wallets use the neutral label without transaction-level degen or sniper evidence", () => {
   const embed = JSON.parse(JSON.stringify(buildMintAlert({ ...alert, walletHistory: {
     [wallet]: { sourceUrl: "https://example.com/history", successfulMints: 20,
