@@ -50,7 +50,7 @@ DISCORD_GUILD_ID = "1505079950317715589"
 ALPHA_BOT_ENABLED = "false"
 
 [userenv.production]
-ALPHA_PRODUCTION_GATEWAY_ENABLED = "true"
+ALPHA_PRODUCTION_GATEWAY_ENABLED = "false"
 
 [nix]
 channel = "stable-25_05"
