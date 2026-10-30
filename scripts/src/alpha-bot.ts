@@ -930,7 +930,7 @@ async function main() {
   await seedGuildBalances();
   if (!getConfiguredBotOwnerId()) {
     logger.warn(
-      "BOT_OWNER_ID is missing or invalid; owner-only balance commands will deny all users until configured.",
+      "BOT_OWNER_ID is missing or invalid; production startup and preflight require a valid configured owner ID.",
     );
   }
   stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
