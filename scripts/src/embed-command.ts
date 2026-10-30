@@ -1,10 +1,20 @@
-import { EmbedBuilder, SlashCommandBuilder } from "discord.js";
+import {
+  EmbedBuilder,
+  MessageFlags,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+} from "discord.js";
 import { embedBorderColor } from "./embed-theme";
+import {
+  hasAuthorizedStaffPermissions,
+  staffDefaultMemberPermissions,
+} from "./staff-permissions";
 
 export function embedTitleCommand() {
   return new SlashCommandBuilder()
     .setName("embedtitle")
     .setDescription("Send an embed with an optional title and text.")
+    .setDefaultMemberPermissions(staffDefaultMemberPermissions)
     .addStringOption((option) =>
       option
         .setName("title")
@@ -19,6 +29,33 @@ export function embedTitleCommand() {
         .setMaxLength(4000)
         .setRequired(false),
     );
+}
+
+export async function handleEmbedTitleCommand(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "Embeds can only be sent in the configured server.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (!hasAuthorizedStaffPermissions(interaction.memberPermissions)) {
+    await interaction.reply({
+      content: "Only authorized staff with moderation permissions can send embeds.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const title = interaction.options.getString("title");
+  const text = interaction.options.getString("text");
+  await interaction.reply({
+    embeds: [buildEmbedTitleMessage(title, text)],
+    allowedMentions: { parse: [] },
+  });
 }
 
 export function buildEmbedTitleMessage(

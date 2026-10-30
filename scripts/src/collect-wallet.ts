@@ -26,7 +26,10 @@ import {
 import type { Logger } from "pino";
 import { pool } from "@workspace/db";
 import { embedBorderColor } from "./embed-theme";
-import { hasRaidModerationPermissions } from "./raid-discord";
+import {
+  hasAuthorizedStaffPermissions,
+  staffDefaultMemberPermissions,
+} from "./staff-permissions";
 import {
   assertCollectWalletEncryptionReady,
   CollectWalletValidationError,
@@ -64,6 +67,7 @@ export function collectWalletCommand() {
   return new SlashCommandBuilder()
     .setName("collect")
     .setDescription("Collect project information and member wallets.")
+    .setDefaultMemberPermissions(staffDefaultMemberPermissions)
     .addSubcommand((subcommand) =>
       subcommand
         .setName("wallet")
@@ -158,7 +162,12 @@ export async function registerCollectWalletCommand(
   );
   await rest.patch(
     Routes.applicationGuildCommand(clientId, guildId, existing.id),
-    { body: { options } },
+    {
+      body: {
+        options,
+        default_member_permissions: body.default_member_permissions,
+      },
+    },
   );
 }
 
@@ -278,7 +287,7 @@ function safeFilename(projectName: string, requestId: number) {
 function isStaff(interaction: {
   memberPermissions: ChatInputCommandInteraction["memberPermissions"];
 }) {
-  return hasRaidModerationPermissions(interaction.memberPermissions);
+  return hasAuthorizedStaffPermissions(interaction.memberPermissions);
 }
 
 async function privateReply(

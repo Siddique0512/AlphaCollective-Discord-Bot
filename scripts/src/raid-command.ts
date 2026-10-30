@@ -1,4 +1,5 @@
 import { ChannelType, SlashCommandBuilder } from "discord.js";
+import { staffDefaultMemberPermissions } from "./staff-permissions";
 
 const maxAlpha = 2_147_483_647;
 
@@ -6,6 +7,7 @@ export function raidCommand() {
   return new SlashCommandBuilder()
     .setName("raid")
     .setDescription("Create and participate in AlphaCollective X raids.")
+    .setDefaultMemberPermissions(staffDefaultMemberPermissions)
     .addSubcommand((subcommand) =>
       subcommand
         .setName("create")
@@ -126,8 +128,8 @@ export function raidCommand() {
     )
     .addSubcommand((subcommand) =>
       subcommand
-        .setName("entries")
-        .setDescription("Privately review entries for a raid (staff only)")
+        .setName("submissions")
+        .setDescription("Privately review submissions for a raid (staff only)")
         .addIntegerOption((option) =>
           option
             .setName("raid_id")
@@ -138,7 +140,7 @@ export function raidCommand() {
     )
     .addSubcommand((subcommand) =>
       subcommand
-        .setName("submissions")
+        .setName("submition")
         .setDescription("Privately review submissions for a raid (staff only)")
         .addIntegerOption((option) =>
           option

@@ -60,10 +60,17 @@ test("X post links are constrained to direct HTTPS X status URLs", () => {
   );
 });
 
-test("raid slash command keeps creation and management, removing the retired review commands", () => {
+test("raid slash command keeps management and review commands but removes entries", () => {
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
-  assert.deepEqual(subcommands, ["create", "edit", "end", "entries", "submissions"]);
+  assert.deepEqual(subcommands, ["create", "edit", "end", "submissions", "submition"]);
+  assert.equal(subcommands.includes("entries"), false);
+  assert.equal(command.default_member_permissions, String(
+    PermissionFlagsBits.Administrator |
+      PermissionFlagsBits.ManageGuild |
+      PermissionFlagsBits.ManageMessages |
+      PermissionFlagsBits.ModerateMembers,
+  ));
   const subcommandsWithOptions = command.options as unknown as Array<{
     name: string;
     options?: Array<{ name: string }>;

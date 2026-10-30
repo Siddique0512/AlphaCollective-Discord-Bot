@@ -1,7 +1,14 @@
 import { Routes } from "discord.js";
+import { staffDefaultMemberPermissions } from "./staff-permissions";
 
 export type CommandOption = { name: string; type: number; options?: CommandOption[]; [key: string]: unknown };
-export type CommandDefinition = { id: string; name: string; type: number; options?: CommandOption[] };
+export type CommandDefinition = {
+  id: string;
+  name: string;
+  type: number;
+  options?: CommandOption[];
+  default_member_permissions?: string | null;
+};
 const auctionRemoved = new Set(["list", "result", "results"]);
 const qualityRemoved = new Set(["configure", "review", "settings"]);
 
@@ -12,6 +19,8 @@ export function retiredCommandPatch(command: CommandDefinition): CommandOption[]
   let after: CommandOption[];
   if (command.name === "auction") {
     after = before.filter(option => !auctionRemoved.has(option.name));
+  } else if (command.name === "raid") {
+    after = before.filter(option => option.name !== "entries");
   } else if (command.name === "mintquality") {
     after = before.filter(option => !qualityRemoved.has(option.name));
   } else if (command.name === "mint") {
@@ -23,15 +32,68 @@ export function retiredCommandPatch(command: CommandDefinition): CommandOption[]
   } else return;
   if (JSON.stringify(before) === JSON.stringify(after) &&
     !(command.name === "mintquality" && before.length === 0)) return;
-  if (command.name === "auction") return before.length === after.length ? undefined : after;
+  if (command.name === "auction") {
+    return before.length === after.length ? undefined : after;
+  }
+  if (command.name === "raid") {
+    return before.length === after.length ? undefined : after.length ? after : null;
+  }
   return after.length ? after : null;
 }
 
 type Route = `/${string}`;
 export interface CommandRest {
   get(route: Route): Promise<unknown>;
-  patch(route: Route, options: { body: { options: CommandOption[] } }): Promise<unknown>;
+  patch(route: Route, options: { body: {
+    options?: CommandOption[];
+    default_member_permissions?: string;
+  } }): Promise<unknown>;
   delete(route: Route): Promise<unknown>;
+}
+const staffOnlyRootCommands = new Set([
+  "addbalance",
+  "collect",
+  "embedtitle",
+  "raid",
+  "remove",
+  "removebalance",
+]);
+
+/** Restricts any retained legacy/global copies without replacing their definitions. */
+export async function syncStaffCommandPermissions(
+  rest: CommandRest,
+  applicationId: string,
+  guildId: string,
+  apply = false,
+) {
+  const updated: Array<{ scope: "guild" | "global"; commandName: string }> = [];
+  for (const scope of ["guild", "global"] as const) {
+    const route = scope === "guild"
+      ? Routes.applicationGuildCommands(applicationId, guildId)
+      : Routes.applicationCommands(applicationId);
+    const commands = await rest.get(route) as CommandDefinition[];
+    for (const command of commands) {
+      if (command.type !== 1 || !staffOnlyRootCommands.has(command.name)) continue;
+      if (
+        command.name === "remove" &&
+        (!command.options?.some((option) => option.name === "balance") ||
+          command.options.some((option) => option.name !== "balance"))
+      ) {
+        continue;
+      }
+      const expected = String(staffDefaultMemberPermissions);
+      if (command.default_member_permissions === expected) continue;
+      updated.push({ scope, commandName: command.name });
+      if (!apply) continue;
+      const commandRoute = scope === "guild"
+        ? Routes.applicationGuildCommand(applicationId, guildId, command.id)
+        : Routes.applicationCommand(applicationId, command.id);
+      await rest.patch(commandRoute, {
+        body: { default_member_permissions: expected },
+      });
+    }
+  }
+  return updated;
 }
 export function commandPaths(commands: CommandDefinition[]): string[] {
   return commands.filter(command => command.type === 1).flatMap(command =>
@@ -66,6 +128,7 @@ export async function syncRetiredCommands(rest: CommandRest, applicationId: stri
     const paths = commandPaths(after);
     const preserved = commandPaths(before).filter(path =>
       !/^auction (?:list|result|results)$/.test(path) &&
+      path !== "raid entries" &&
       !/^mintquality(?: (?:configure|review|settings))?$/.test(path) &&
       !/^mint quality (?:configure|review|settings)$/.test(path));
     if (apply && preserved.some(path => !paths.includes(path))) {

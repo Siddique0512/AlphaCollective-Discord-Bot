@@ -11,6 +11,10 @@ import {
   alphaBalancesTable,
   db,
 } from "@workspace/db";
+import {
+  hasAuthorizedStaffPermissions,
+  staffDefaultMemberPermissions,
+} from "./staff-permissions";
 
 export const maxAlphaBalance = 2_147_483_647;
 const ownerIdPattern = /^\d{17,20}$/;
@@ -50,6 +54,7 @@ function makeBalanceAdjustmentCommand(
   return new SlashCommandBuilder()
     .setName(name)
     .setDescription(description)
+    .setDefaultMemberPermissions(staffDefaultMemberPermissions)
     .addUserOption((option) =>
       option
         .setName("member")
@@ -75,15 +80,47 @@ function makeBalanceAdjustmentCommand(
 }
 
 export function ownerBalanceCommands() {
+  const removeBalanceGroup = new SlashCommandBuilder()
+    .setName("remove")
+    .setDescription("Remove Alpha$ from a server member.")
+    .setDefaultMemberPermissions(staffDefaultMemberPermissions)
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName("balance")
+        .setDescription("Remove Alpha$ from a server member.")
+        .addUserOption((option) =>
+          option
+            .setName("member")
+            .setDescription("Server member whose Alpha$ balance to adjust")
+            .setRequired(true),
+        )
+        .addIntegerOption((option) =>
+          option
+            .setName("amount")
+            .setDescription("Positive whole number of Alpha$")
+            .setMinValue(1)
+            .setMaxValue(maxAlphaBalance)
+            .setRequired(true),
+        )
+        .addStringOption((option) =>
+          option
+            .setName("reason")
+            .setDescription("Optional note saved to the transaction history")
+            .setMaxLength(500)
+            .setRequired(false),
+        ),
+    )
+    .toJSON();
   return [
     makeBalanceAdjustmentCommand(
       "addbalance",
-      "Add Alpha$ to a server member's balance (bot owner only).",
+      "Add Alpha$ to a server member (staff only).",
     ),
     makeBalanceAdjustmentCommand(
       "removebalance",
-      "Remove Alpha$ from a server member's balance (bot owner only).",
+      "Remove Alpha$ from a server member (staff only).",
     ),
+    removeBalanceGroup,
   ];
 }
 
@@ -196,9 +233,9 @@ export async function handleOwnerBalanceCommand(
   interaction: ChatInputCommandInteraction,
   guildId: string,
 ) {
-  if (!isBalanceCommandOwner(interaction.user.id)) {
+  if (!hasAuthorizedStaffPermissions(interaction.memberPermissions)) {
     await interaction.reply({
-      content: "Only the configured bot owner can use this command.",
+      content: "Only authorized staff with moderation permissions can use this command.",
       flags: MessageFlags.Ephemeral,
     });
     return;

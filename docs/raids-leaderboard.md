@@ -2,9 +2,9 @@
 
 ## Staff-only entry review
 
-Public raid announcements keep the `Verify Completion` button. They do not include a `View Entries` control. Staff with the raid moderation permission set can run `/raid entries raid_id:<ID>` to view that raid's entries privately. The permission check is repeated by the slash-command handler and by every legacy entries/page button handler. Approval and rejection controls remain on the private staff response; legacy public messages are never edited to reveal proof data.
+Public raid announcements keep the `Verify Completion` button. They do not include a `View Entries` control. Staff with the raid moderation permission set can run `/raid submition raid_id:<ID>` (or the retained `/raid submissions` alias) to view that raid's entries privately. The permission check is repeated by the slash-command handler and by every legacy entries/page button handler. Approval and rejection controls remain on the private staff response; legacy public messages are never edited to reveal proof data.
 
-The permission set is Administrator, Manage Server, Manage Messages, or Moderate Members. Raid creation/edit/end retain their existing Manage Server requirement.
+The permission set is Administrator, Manage Server, Manage Messages, or Moderate Members. These same moderation permissions gate raid creation, edit, end, and submission review.
 
 ## `/raids leaderboard`
 

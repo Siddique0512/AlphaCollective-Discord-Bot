@@ -17,6 +17,9 @@ import {
 } from "discord.js";
 import type { Logger } from "pino";
 import { raidCommand } from "./raid-command";
+import {
+  hasAuthorizedStaffPermissions,
+} from "./staff-permissions";
 import { parseAuctionEndTime } from "./auction-domain";
 import {
   approveRaidSubmission,
@@ -114,12 +117,6 @@ export function startRaidMaintenance(
   return () => clearInterval(timer);
 }
 
-function isStaff(interaction: ChatInputCommandInteraction) {
-  return Boolean(
-    interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
-  );
-}
-
 export async function validateAssignableRaidRole(
   guild: Guild | null,
   roleId: string | null,
@@ -172,12 +169,7 @@ function isEphemeralModalSource(interaction: ModalSubmitInteraction) {
 export function hasRaidModerationPermissions(
   permissions: Readonly<PermissionsBitField> | null,
 ) {
-  return Boolean(
-    permissions?.has(PermissionFlagsBits.Administrator) ||
-      permissions?.has(PermissionFlagsBits.ManageGuild) ||
-      permissions?.has(PermissionFlagsBits.ManageMessages) ||
-      permissions?.has(PermissionFlagsBits.ModerateMembers),
-  );
+  return hasAuthorizedStaffPermissions(permissions);
 }
 
 async function respondError(
@@ -263,11 +255,11 @@ export async function handleRaidCommand(
     "create",
     "edit",
     "end",
-    "entries",
     "submissions",
+    "submition",
   ]);
   if (
-    (subcommand === "entries" || subcommand === "submissions") &&
+    (subcommand === "submissions" || subcommand === "submition") &&
     !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
@@ -278,11 +270,17 @@ export async function handleRaidCommand(
   }
   if (
     staffActions.has(subcommand) &&
-    subcommand !== "entries" &&
-    !isStaff(interaction)
+    !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
-      content: "This raid command is restricted to staff with Manage Server.",
+      content: "This raid command is restricted to authorized staff.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (subcommand === "entries") {
+    await interaction.reply({
+      content: "Use /raid submition to privately review raid submissions.",
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -398,7 +396,7 @@ export async function handleRaidCommand(
       return;
     }
 
-    if (subcommand === "entries" || subcommand === "submissions") {
+    if (subcommand === "submissions" || subcommand === "submition") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raidId = interaction.options.getInteger("raid_id", true);
       const raid = await getRaid(guildId, raidId);

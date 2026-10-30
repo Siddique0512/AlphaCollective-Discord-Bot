@@ -152,9 +152,11 @@ function encryptedSubmission(
 test("command is /collect wallet with optional member, deadline, chain and channel fields", () => {
   const definition = collectWalletCommand() as unknown as {
     name: string;
+    default_member_permissions?: string;
     options?: Array<{ name: string; options?: Array<{ name: string; required?: boolean }> }>;
   };
   assert.equal(definition.name, "collect");
+  assert.ok(definition.default_member_permissions);
   assert.equal(definition.options?.[0]?.name, "wallet");
   const options = definition.options?.[0]?.options ?? [];
   assert.deepEqual(options.map((option) => [option.name, option.required]), [

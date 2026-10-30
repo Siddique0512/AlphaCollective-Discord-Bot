@@ -11,10 +11,13 @@ import {
 import {
   adjustAlphaBalance,
   BalanceAdjustmentError,
+  handleOwnerBalanceCommand,
   isBalanceCommandOwner,
   maxAlphaBalance,
   ownerBalanceCommands,
 } from "./owner-balance-commands";
+import { PermissionFlagsBits, PermissionsBitField } from "discord.js";
+import { staffDefaultMemberPermissions } from "./staff-permissions";
 
 const ownerId = "123456789012345678";
 
@@ -25,17 +28,16 @@ test("owner checks allow only the exact configured ID, regardless of permissions
   assert.equal(isBalanceCommandOwner(ownerId, "invalid-owner-id"), false);
 });
 
-test("owner balance slash commands require a member and positive integer amount", () => {
+test("staff balance slash commands require a member and positive integer amount", () => {
   const commands = ownerBalanceCommands() as unknown as Array<{
     name: string;
+    default_member_permissions?: string;
     options: Array<Record<string, unknown>>;
   }>;
-  assert.deepEqual(
-    commands.map((command) => command.name),
-    ["addbalance", "removebalance"],
-  );
+  assert.deepEqual(commands.map((command) => command.name), ["addbalance", "removebalance", "remove"]);
 
-  for (const command of commands) {
+  for (const command of commands.slice(0, 2)) {
+    assert.equal(command.default_member_permissions, String(staffDefaultMemberPermissions));
     assert.equal(
       command.options.find((option) => option.name === "member")?.required,
       true,
@@ -49,6 +51,36 @@ test("owner balance slash commands require a member and positive integer amount"
       false,
     );
   }
+  assert.equal(commands[2]?.default_member_permissions, String(staffDefaultMemberPermissions));
+  assert.equal(commands[2]?.options[0]?.name, "balance");
+});
+
+test("only staff permissions can execute balance adjustment commands", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const interaction = {
+    guildId: "guild",
+    commandName: "addbalance",
+    user: { id: "nonstaff" },
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel),
+    async reply(payload: Record<string, unknown>) {
+      replies.push(payload);
+    },
+    options: {
+      getUser() {
+        throw new Error("unauthorized caller must be rejected before reading options");
+      },
+    },
+  };
+  await handleOwnerBalanceCommand(interaction as never, "guild");
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0]?.flags, 64);
+  assert.match(String(replies[0]?.content), /authorized staff/i);
+
+  const staff = {
+    ...interaction,
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
+  };
+  assert.equal(staff.memberPermissions.has(PermissionFlagsBits.ManageMessages), true);
 });
 
 test("balance adjustments are atomic, logged, and cannot make a balance negative", async () => {

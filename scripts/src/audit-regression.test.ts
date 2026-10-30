@@ -74,7 +74,7 @@ test("raid expiry is idempotent, scoped, persistent, and disables proof buttons"
   });
 });
 
-test("raid entries command and legacy button deny unauthorized users before reading proof data", async () => {
+test("raid submission command and legacy button deny unauthorized users before reading proof data", async () => {
   const guildId = `raid-private-${randomUUID()}`;
   const logger = pino({ enabled: false });
   const replies: Array<Record<string, unknown>> = [];
@@ -94,6 +94,7 @@ test("raid entries command and legacy button deny unauthorized users before read
     await handleRaidEntriesButton(button as never, guildId, logger);
   }
 
+  let requestedSubcommand = "";
   const command = {
     guildId,
     user: { id: "unauthorized-member" },
@@ -104,17 +105,24 @@ test("raid entries command and legacy button deny unauthorized users before read
     },
     async reply(payload: Record<string, unknown>) { replies.push(payload); },
   };
-  let requestedSubcommand = "entries";
-  await handleRaidCommand(command as never, guildId, logger);
-  requestedSubcommand = "submissions";
-  await handleRaidCommand(command as never, guildId, logger);
+  for (const subcommand of [
+    "create",
+    "edit",
+    "end",
+    "submition",
+    "submissions",
+    "entries",
+  ]) {
+    requestedSubcommand = subcommand;
+    await handleRaidCommand(command as never, guildId, logger);
+  }
 
-  assert.equal(replies.length, 4);
+  assert.equal(replies.length, 8);
   assert.ok(replies.every((reply) => reply.flags === MessageFlags.Ephemeral));
   assert.ok(replies.every((reply) => !("embeds" in reply)));
 });
 
-test("authorized moderation staff can review a raid privately through /raid entries", async () => {
+test("authorized moderation staff can review a raid privately through /raid submition", async () => {
   await fixture(async (guildId) => {
     const raid = await createRaid(raidInput(guildId));
     await submitRaidProof({
@@ -129,7 +137,7 @@ test("authorized moderation staff can review a raid privately through /raid entr
       user: { id: "moderator" },
       memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
       options: {
-        getSubcommand: () => "entries",
+        getSubcommand: () => "submition",
         getInteger: () => raid.id,
       },
       async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
@@ -228,7 +236,7 @@ test("privileged interaction handlers deny nonstaff and nonowners before databas
   assert.equal(replies.length, 2);
   assert.ok(replies.every((r) => r.flags === MessageFlags.Ephemeral));
   assert.match(replies[0]!.content, /Only staff/);
-  assert.match(replies[1]!.content, /owner/i);
+  assert.match(replies[1]!.content, /authorized staff/i);
 });
 
 test("error logs exclude Discord tokens, private request bodies, and SQL parameters", () => {

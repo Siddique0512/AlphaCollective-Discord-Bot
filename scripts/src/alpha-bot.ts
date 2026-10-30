@@ -24,8 +24,8 @@ import {
   leaderboardButtonPrefix,
 } from "./alpha-leaderboard-view";
 import {
-  buildEmbedTitleMessage,
   embedTitleCommand,
+  handleEmbedTitleCommand,
 } from "./embed-command";
 import {
   handleAuctionButton,
@@ -57,7 +57,10 @@ import { createBotLogger } from "./bot-logging";
 import { acquireBotInstanceLock } from "./bot-instance-lock";
 import { inspectProductionDatabase } from "./production-preflight";
 import { startMintAlerts } from "./mint-worker";
-import { syncRetiredCommands } from "./command-retirement";
+import {
+  syncRetiredCommands,
+  syncStaffCommandPermissions,
+} from "./command-retirement";
 import { chatRewardIntents, startChatRewards } from "./chat-reward-listener";
 import { startTesseraDailyMints } from "./tessera-daily-mints";
 import {
@@ -227,6 +230,48 @@ async function registerOwnerBalanceCommands() {
       (command) => command.name === body.name,
     );
     if (existingCommand) {
+      if (body.name === "remove") {
+        const existingOptions = existingCommand.options ?? [];
+        if (existingOptions.some((option) => option.type !== 1)) {
+          logger.warn(
+            { guildId },
+            "Preserving the existing /remove command because it conflicts with the /remove balance alias.",
+          );
+          continue;
+        }
+        const balanceOption = (body.options as Array<{ name: string; type: number }> | undefined)
+          ?.find((option) => option.name === "balance");
+        if (!balanceOption) throw new Error("The /remove balance definition is missing.");
+        const collision = existingOptions.find((option) => option.name === "balance");
+        if (existingOptions.some((option) => option.name !== "balance")) {
+          logger.warn(
+            { guildId },
+            "Preserving unrelated /remove subcommands; the /remove balance alias was not added.",
+          );
+          continue;
+        }
+        if (collision && collision.type !== 1) {
+          throw new Error(
+            "The existing /remove balance option conflicts with the staff command.",
+          );
+        }
+        const options = collision
+          ? existingOptions.map((option) =>
+              option.name === "balance" ? balanceOption : option,
+            )
+          : [...existingOptions, balanceOption];
+        await rest.patch(
+          Routes.applicationGuildCommand(clientId, guildId, existingCommand.id),
+          {
+            body: {
+              options,
+              default_member_permissions: body.default_member_permissions,
+            } as never,
+          },
+        );
+        logger.info({ guildId }, "Registered the staff-only /remove balance command.");
+        continue;
+      }
       await rest.patch(
         Routes.applicationGuildCommand(
           clientId,
@@ -238,7 +283,7 @@ async function registerOwnerBalanceCommands() {
     } else {
       await rest.post(collectionRoute, { body });
     }
-    logger.info({ guildId, commandName: body.name }, "Registered owner-only balance command.");
+    logger.info({ guildId, commandName: body.name }, "Registered staff-only balance command.");
   }
 }
 
@@ -394,25 +439,6 @@ async function handleBalanceCommand(
 
   await interaction.reply({
     content: `Your total balance is **${(record.balance + reservedBalance).toLocaleString()} Alpha$** (${record.balance.toLocaleString()} available, ${reservedBalance.toLocaleString()} reserved by active auction bids).`,
-  });
-}
-
-async function handleEmbedTitleCommand(
-  interaction: ChatInputCommandInteraction,
-) {
-  if (interaction.guildId !== guildId) {
-    await interaction.reply({
-      content: "Embeds can only be sent in the configured server.",
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  const title = interaction.options.getString("title");
-  const text = interaction.options.getString("text");
-  await interaction.reply({
-    embeds: [buildEmbedTitleMessage(title, text)],
-    allowedMentions: { parse: [] },
   });
 }
 
@@ -771,9 +797,11 @@ async function main() {
               ? (commandInteraction: ChatInputCommandInteraction) =>
                   handleRaidsLeaderboardCommand(commandInteraction, guildId)
             : interaction.commandName === "embedtitle"
-              ? handleEmbedTitleCommand
+              ? (commandInteraction: ChatInputCommandInteraction) =>
+                  handleEmbedTitleCommand(commandInteraction, guildId)
               : interaction.commandName === "addbalance" ||
-                  interaction.commandName === "removebalance"
+                  interaction.commandName === "removebalance" ||
+                  interaction.commandName === "remove"
                 ? (commandInteraction: ChatInputCommandInteraction) =>
                     handleOwnerBalanceCommand(commandInteraction, guildId)
               : undefined;
@@ -884,6 +912,20 @@ async function main() {
     await syncRetiredCommands(new REST({ version: "10" }).setToken(token), clientId, guildId, true);
   } catch {
     logger.error("Could not clean up retired commands; retry command synchronization without restarting another gateway.");
+  }
+  try {
+    const staffCommandUpdates = await syncStaffCommandPermissions(
+      new REST({ version: "10" }).setToken(token),
+      clientId,
+      guildId,
+      true,
+    );
+    logger.info(
+      { updatedCount: staffCommandUpdates.length },
+      "Applied staff-only visibility to retained privileged commands.",
+    );
+  } catch (error) {
+    logger.error({ err: error }, "Could not apply staff-only slash-command permissions.");
   }
   await seedGuildBalances();
   if (!getConfiguredBotOwnerId()) {
