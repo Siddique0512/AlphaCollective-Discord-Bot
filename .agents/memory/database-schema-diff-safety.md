@@ -30,3 +30,15 @@ migration; a wallet-enabled bid can fail although form serialization succeeds.
 **How to apply:** Include missing-schema regressions and a read-only target
 readiness check. Never auto-migrate or accept incomplete financial records to
 make an unprepared deployment appear functional.
+
+Migration-check caveat: `drizzle-kit check --config ./drizzle.config.ts` returned
+an AWS Data API parameter error (`database` missing, `secretArn` reported as
+`postgresql`) even though the checked-in config declares PostgreSQL. It did not
+validate the schema.
+
+**Why:** A successful typecheck is not proof of database migration readiness, and
+the CLI's provider error did not match the checked-in database dialect.
+
+**How to apply:** Do not report this command as a passing migration check. Verify
+the tool's active configuration and target safely before retrying; never switch
+database providers or push schema changes just to bypass the error.
