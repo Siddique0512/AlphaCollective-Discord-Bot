@@ -42,3 +42,14 @@ the CLI's provider error did not match the checked-in database dialect.
 **How to apply:** Do not report this command as a passing migration check. Verify
 the tool's active configuration and target safely before retrying; never switch
 database providers or push schema changes just to bypass the error.
+
+For a read-only production schema comparison on Replit-managed PostgreSQL,
+`executeSql` with `environment: "production"` can query `information_schema`
+and `pg_catalog`; compare table and column names against the Drizzle source.
+
+**Why:** The supported production replica query successfully returned schema
+metadata when the local Drizzle check failed, without requiring DDL or live data.
+
+**How to apply:** Use metadata-only `SELECT` queries, and inspect constraints and
+indexes separately when needed. Do not use production `drizzle-kit push` or
+application DDL as a verification shortcut.
