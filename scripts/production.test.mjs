@@ -5,7 +5,12 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { checkProduction, productionGatewayEnabled } from "./production.mjs";
+import {
+  checkProduction,
+  compareSessionSecretFingerprint,
+  productionGatewayEnabled,
+  runSessionSecretFingerprintCheck,
+} from "./production.mjs";
 
 const supervisor = new URL("./production.mjs", import.meta.url).href;
 
@@ -129,4 +134,25 @@ test("gateway mode preserves normal startup and rejects mistyped configuration",
   assert.equal(productionGatewayEnabled("false"), false);
   assert.throws(() => productionGatewayEnabled("fasle"), /must be true or false/);
   assert.throws(() => productionGatewayEnabled(""), /must be true or false/);
+});
+
+test("SESSION_SECRET comparison emits only status and consumes the temporary fingerprint", async () => {
+  const { createHmac } = await import("node:crypto");
+  const secret = "isolated-test-session-secret-value";
+  const expected = createHmac(
+    "sha256",
+    secret,
+  ).update("AlphaCollective SESSION_SECRET continuity check v1").digest("hex");
+  assert.equal(compareSessionSecretFingerprint(secret, expected), "MATCH");
+  assert.equal(compareSessionSecretFingerprint(secret, "0".repeat(64)), "MISMATCH");
+  assert.equal(compareSessionSecretFingerprint(undefined, expected), "MISMATCH");
+
+  const env = {
+    SESSION_SECRET: secret,
+    ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT: expected,
+  };
+  const messages = [];
+  assert.equal(runSessionSecretFingerprintCheck({ env, log: (message) => messages.push(message) }), "MATCH");
+  assert.deepEqual(messages, ["SESSION_SECRET fingerprint comparison: MATCH"]);
+  assert.equal("ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT" in env, false);
 });

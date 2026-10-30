@@ -1,5 +1,39 @@
 import { spawn } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
+
+const sessionSecretFingerprintContext =
+  "AlphaCollective SESSION_SECRET continuity check v1";
+const sessionSecretFingerprintEnv =
+  "ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT";
+
+export function compareSessionSecretFingerprint(secret, expectedFingerprint) {
+  if (
+    typeof secret !== "string" ||
+    !secret ||
+    typeof expectedFingerprint !== "string" ||
+    !/^[\da-f]{64}$/i.test(expectedFingerprint)
+  ) {
+    return "MISMATCH";
+  }
+  const actual = createHmac("sha256", secret)
+    .update(sessionSecretFingerprintContext)
+    .digest();
+  const expected = Buffer.from(expectedFingerprint, "hex");
+  return timingSafeEqual(actual, expected) ? "MATCH" : "MISMATCH";
+}
+
+export function runSessionSecretFingerprintCheck({
+  env = process.env,
+  log = console.info,
+} = {}) {
+  const expected = env[sessionSecretFingerprintEnv];
+  if (expected === undefined) return null;
+  const result = compareSessionSecretFingerprint(env.SESSION_SECRET, expected);
+  delete env[sessionSecretFingerprintEnv];
+  log(`SESSION_SECRET fingerprint comparison: ${result}`);
+  return result;
+}
 
 // One supervised gateway and one health API, not two independent bot workflows.
 // If either exits, fail the service so hosting can restart the complete pair.
@@ -16,6 +50,7 @@ export function startProduction({
   shutdownMs = 15_000,
   gatewayEnabled = productionGatewayEnabled(process.env.ALPHA_PRODUCTION_GATEWAY_ENABLED),
 } = {}) {
+  runSessionSecretFingerprintCheck();
   const children = new Set();
   let stopping = false;
   let exitCode = 0;
