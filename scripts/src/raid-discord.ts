@@ -255,11 +255,11 @@ export async function handleRaidCommand(
     "create",
     "edit",
     "end",
+    "submission",
     "submissions",
-    "submition",
   ]);
   if (
-    (subcommand === "submissions" || subcommand === "submition") &&
+    (subcommand === "submission" || subcommand === "submissions") &&
     !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
@@ -280,7 +280,14 @@ export async function handleRaidCommand(
   }
   if (subcommand === "entries") {
     await interaction.reply({
-      content: "Use /raid submition to privately review raid submissions.",
+      content: "Use /raid submission to privately review raid submissions.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (subcommand === "submition") {
+    await interaction.reply({
+      content: "That command was renamed. Use /raid submission instead.",
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -396,7 +403,7 @@ export async function handleRaidCommand(
       return;
     }
 
-    if (subcommand === "submissions" || subcommand === "submition") {
+    if (subcommand === "submission" || subcommand === "submissions") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raidId = interaction.options.getInteger("raid_id", true);
       const raid = await getRaid(guildId, raidId);

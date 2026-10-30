@@ -11,8 +11,8 @@ test("retirement targets requested auction, raid, and quality paths, preserving 
   assert.equal(retiredCommandPatch({ id: "b", name: "mintquality", type: 1,
     options: ["settings", "configure", "review"].map(sub) }), null);
   assert.deepEqual(retiredCommandPatch({ id: "raid", name: "raid", type: 1,
-    options: ["create", "entries", "submissions", "submition"].map(sub) }),
-  ["create", "submissions", "submition"].map(sub));
+    options: ["create", "entries", "submission", "submissions", "submition"].map(sub) }),
+  ["create", "submission", "submissions"].map(sub));
   assert.deepEqual(retiredCommandPatch({ id: "c", name: "mint", type: 1,
     options: [{ name: "quality", type: 2, options: ["review", "settings", "configure", "future"].map(sub) }, sub("alerts")] }),
   [{ name: "quality", type: 2, options: [sub("future")] }, sub("alerts")]);
@@ -27,7 +27,9 @@ test("guild/global synchronization uses targeted patches/deletes and verifies li
     "/applications/app/guilds/guild/commands": [
       { id: "auction-id", name: "auction", type: 1, options: [sub("create"), sub("list"), sub("results")] },
       { id: "quality-id", name: "mintquality", type: 1, options: [sub("settings"), sub("review"), sub("configure")] },
-      { id: "raid-id", name: "raid", type: 1, options: [sub("create"), sub("entries"), sub("submition")] },
+      { id: "raid-id", name: "raid", type: 1, options: [
+        sub("create"), sub("entries"), sub("submission"), sub("submissions"), sub("submition"),
+      ] },
     ],
     "/applications/app/commands": [
       { id: "mint-id", name: "mint", type: 1, options: [
@@ -65,7 +67,9 @@ test("guild/global synchronization uses targeted patches/deletes and verifies li
     "patch /applications/app/guilds/guild/commands/raid-id",
     "patch /applications/app/commands/mint-id",
   ]);
-  assert.deepEqual(commandPaths(data["/applications/app/guilds/guild/commands"]!), ["auction create", "raid create", "raid submition"]);
+  assert.deepEqual(commandPaths(data["/applications/app/guilds/guild/commands"]!), [
+    "auction create", "raid create", "raid submission", "raid submissions",
+  ]);
   assert.deepEqual(commandPaths(data["/applications/app/commands"]!), ["mint alerts", "balance"]);
   await syncRetiredCommands(rest, "app", "guild", true);
   assert.equal(calls.length, 4);
@@ -74,7 +78,9 @@ test("guild/global synchronization uses targeted patches/deletes and verifies li
 test("staff visibility sync patches only the requested command roots in both scopes", async () => {
   const data: Record<string, CommandDefinition[]> = {
     "/applications/app/guilds/guild/commands": [
-      { id: "raid-id", name: "raid", type: 1, options: [sub("create"), sub("entries"), sub("submition")] },
+      { id: "raid-id", name: "raid", type: 1, options: [
+        sub("create"), sub("entries"), sub("submission"), sub("submition"),
+      ] },
       { id: "balance-id", name: "addbalance", type: 1 },
       { id: "public-id", name: "balance", type: 1 },
       { id: "remove-id", name: "remove", type: 1, options: [sub("balance")] },
@@ -106,6 +112,7 @@ test("staff visibility sync patches only the requested command roots in both sco
     "/applications/app/commands/collect-id",
   ]);
   assert.deepEqual(commandPaths(data["/applications/app/guilds/guild/commands"]!), [
-    "raid create", "raid entries", "raid submition", "addbalance", "balance", "remove balance",
+    "raid create", "raid entries", "raid submission", "raid submition",
+    "addbalance", "balance", "remove balance",
   ]);
 });

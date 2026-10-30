@@ -109,20 +109,21 @@ test("raid submission command and legacy button deny unauthorized users before r
     "create",
     "edit",
     "end",
-    "submition",
+    "submission",
     "submissions",
+    "submition",
     "entries",
   ]) {
     requestedSubcommand = subcommand;
     await handleRaidCommand(command as never, guildId, logger);
   }
 
-  assert.equal(replies.length, 8);
+  assert.equal(replies.length, 9);
   assert.ok(replies.every((reply) => reply.flags === MessageFlags.Ephemeral));
   assert.ok(replies.every((reply) => !("embeds" in reply)));
 });
 
-test("authorized moderation staff can review a raid privately through /raid submition", async () => {
+test("authorized moderation staff can review a raid privately through /raid submission", async () => {
   await fixture(async (guildId) => {
     const raid = await createRaid(raidInput(guildId));
     await submitRaidProof({
@@ -137,7 +138,7 @@ test("authorized moderation staff can review a raid privately through /raid subm
       user: { id: "moderator" },
       memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
       options: {
-        getSubcommand: () => "submition",
+        getSubcommand: () => "submission",
         getInteger: () => raid.id,
       },
       async deferReply(payload: Record<string, unknown>) { replies.push(payload); },

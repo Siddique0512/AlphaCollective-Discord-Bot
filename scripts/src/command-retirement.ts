@@ -20,7 +20,8 @@ export function retiredCommandPatch(command: CommandDefinition): CommandOption[]
   if (command.name === "auction") {
     after = before.filter(option => !auctionRemoved.has(option.name));
   } else if (command.name === "raid") {
-    after = before.filter(option => option.name !== "entries");
+    after = before.filter(option =>
+      option.name !== "entries" && option.name !== "submition");
   } else if (command.name === "mintquality") {
     after = before.filter(option => !qualityRemoved.has(option.name));
   } else if (command.name === "mint") {
@@ -129,6 +130,7 @@ export async function syncRetiredCommands(rest: CommandRest, applicationId: stri
     const preserved = commandPaths(before).filter(path =>
       !/^auction (?:list|result|results)$/.test(path) &&
       path !== "raid entries" &&
+      path !== "raid submition" &&
       !/^mintquality(?: (?:configure|review|settings))?$/.test(path) &&
       !/^mint quality (?:configure|review|settings)$/.test(path));
     if (apply && preserved.some(path => !paths.includes(path))) {

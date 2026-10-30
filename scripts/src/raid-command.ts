@@ -140,7 +140,7 @@ export function raidCommand() {
     )
     .addSubcommand((subcommand) =>
       subcommand
-        .setName("submition")
+        .setName("submission")
         .setDescription("Privately review submissions for a raid (staff only)")
         .addIntegerOption((option) =>
           option
