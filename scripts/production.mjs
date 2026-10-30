@@ -50,7 +50,7 @@ export function startProduction({
   shutdownMs = 15_000,
   gatewayEnabled = productionGatewayEnabled(process.env.ALPHA_PRODUCTION_GATEWAY_ENABLED),
 } = {}) {
-  runSessionSecretFingerprintCheck();
+  const sessionSecretDiagnostic = runSessionSecretFingerprintCheck();
   const children = new Set();
   let stopping = false;
   let exitCode = 0;
@@ -72,11 +72,11 @@ export function startProduction({
     }, shutdownMs);
     finish();
   };
-  const launch = (file, ipc = false) => {
+  const launch = (file, ipc = false, extraEnv = {}) => {
     const child = spawn(process.execPath, ["--enable-source-maps", file], {
       stdio: ipc ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
       env: { ...process.env, NODE_ENV: "production", ALPHA_BOT_ENABLED: "true",
-        ALPHA_WAIT_FOR_GATEWAY_LOCK: ipc ? "true" : "false" },
+        ALPHA_WAIT_FOR_GATEWAY_LOCK: ipc ? "true" : "false", ...extraEnv },
     });
     children.add(child);
     child.once("error", () => stop(1));
@@ -95,7 +95,11 @@ export function startProduction({
   launch(apiFile);
   if (gatewayEnabled) {
     console.info("Production health API starting; Discord connection is pending exclusive gateway ownership.");
-    const bot = launch(botFile, true);
+    const bot = launch(
+      botFile,
+      true,
+      sessionSecretDiagnostic ? { ALPHA_SKIP_COMMAND_SYNC: "true" } : {},
+    );
     bot.on("message", (message) => {
       if (stopping || message?.type !== "alpha-bot-ready") return;
       clearTimeout(startupTimer);

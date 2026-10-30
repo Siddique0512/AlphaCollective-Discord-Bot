@@ -156,3 +156,59 @@ test("SESSION_SECRET comparison emits only status and consumes the temporary fin
   assert.deepEqual(messages, ["SESSION_SECRET fingerprint comparison: MATCH"]);
   assert.equal("ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT" in env, false);
 });
+
+test("one-time fingerprint startup skips Discord command sync without forwarding its fingerprint", { timeout: 10_000 }, async (t) => {
+  const { createHmac } = await import("node:crypto");
+  const dir = await mkdtemp(join(tmpdir(), "alpha-fingerprint-supervisor-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const botFile = join(dir, "bot.mjs");
+  const apiFile = join(dir, "api.mjs");
+  const marker = join(dir, "bot-env.json");
+  const runner = join(dir, "runner.mjs");
+  const testSecret = "isolated-production-supervisor-test-secret";
+  const expected = createHmac(
+    "sha256",
+    testSecret,
+  ).update("AlphaCollective SESSION_SECRET continuity check v1").digest("hex");
+  await writeFile(botFile, `
+    import { writeFileSync } from "node:fs";
+    writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+      skipCommandSync: process.env.ALPHA_SKIP_COMMAND_SYNC,
+      fingerprintForwarded: process.env.ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT !== undefined
+    }));
+    process.send({ type: "alpha-bot-ready" });
+    setInterval(() => {}, 1000);
+  `);
+  await writeFile(apiFile, "setInterval(() => {}, 1000);");
+  await writeFile(runner, `
+    import { startProduction } from ${JSON.stringify(supervisor)};
+    process.env.SESSION_SECRET = ${JSON.stringify(testSecret)};
+    process.env.ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT = ${JSON.stringify(expected)};
+    startProduction(${JSON.stringify({
+      botFile,
+      apiFile,
+      startupMs: 5000,
+      shutdownMs: 200,
+      gatewayEnabled: true,
+    })});
+  `);
+  const child = spawn(process.execPath, [runner], { stdio: "ignore" });
+  t.after(() => child.kill("SIGKILL"));
+  let markerContent;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      markerContent = await readFile(marker, "utf8");
+      break;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  assert.ok(markerContent, "diagnostic bot process should start");
+  assert.deepEqual(JSON.parse(markerContent), {
+    skipCommandSync: "true",
+    fingerprintForwarded: false,
+  });
+  child.kill("SIGTERM");
+  await once(child, "exit");
+});
