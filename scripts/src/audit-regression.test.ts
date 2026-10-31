@@ -11,7 +11,12 @@ import {
 } from "@workspace/db";
 import { createAuction, placeAuctionBid, cancelAuctionBid, settleAuction } from "./auction-service";
 import { approveRaidSubmission, createRaid, editRaid, endExpiredRaids, getRaid, listRaidEntries, submitRaidProof, type RaidTask } from "./raid-service";
-import { adjustAlphaBalance, handleOwnerBalanceCommand, maxAlphaBalance } from "./owner-balance-commands";
+import {
+  adjustAlphaBalance,
+  BalanceAdjustmentError,
+  handleOwnerBalanceCommand,
+  maxAlphaBalance,
+} from "./owner-balance-commands";
 import {
   handleRaidCommand,
   handleRaidDecisionButton,
@@ -181,9 +186,13 @@ test("new credits include reserved bids in the balance cap and preserve refundab
     await db.insert(alphaBalancesTable).values({ guildId, userId: "member", balance: maxAlphaBalance });
     const auction = await createAuction(auctionInput(guildId));
     await placeAuctionBid(guildId, auction.id, "member", 100);
-    await assert.rejects(adjustAlphaBalance({
-      guildId, userId: "member", actorId: "owner", direction: "add", amount: 1,
-    }), /including reserved/);
+    await assert.rejects(
+      adjustAlphaBalance({
+        guildId, userId: "member", actorId: "owner", direction: "add", amount: 1,
+      }),
+      (error: unknown) =>
+        error instanceof BalanceAdjustmentError && error.code === "balance_limit",
+    );
     const raid = await createRaid(raidInput(guildId));
     const proof = await submitRaidProof({
       guildId, raidId: raid.id, userId: "member", proofUrl: "https://x.com/member/status/222222222",

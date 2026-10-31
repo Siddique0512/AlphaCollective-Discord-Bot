@@ -153,7 +153,7 @@ test("command is /collect wallet with optional member, deadline, chain and chann
   const definition = collectWalletCommand() as unknown as {
     name: string;
     default_member_permissions?: string;
-    options?: Array<{ name: string; options?: Array<{ name: string; required?: boolean }> }>;
+    options?: Array<{ name: string; options?: Array<{ name: string; required?: boolean; description?: string }> }>;
   };
   assert.equal(definition.name, "collect");
   assert.ok(definition.default_member_permissions);
@@ -166,6 +166,7 @@ test("command is /collect wallet with optional member, deadline, chain and chann
     ["chain", false],
     ["channel", false],
   ]);
+  assert.equal(options.find((option) => option.name === "deadline")?.description, "30m • 1h • 1h 30m • 2d");
 });
 
 test("registration merging preserves unrelated /collect subcommands", () => {
@@ -197,19 +198,22 @@ test("member mentions accept actual Discord IDs, deduplicate, and reject arbitra
   );
 });
 
-test("deadlines require a future ISO timestamp with a timezone", () => {
+test("deadline durations support days, hours and minutes from the current request time", () => {
   const now = Date.UTC(2026, 9, 29, 12);
   assert.equal(parseCollectDeadline(null, now), null);
-  assert.equal(
-    parseCollectDeadline("2026-10-29T13:00:00Z", now)?.toISOString(),
-    "2026-10-29T13:00:00.000Z",
-  );
-  assert.equal(
-    parseCollectDeadline("2026-10-29T15:00:00+02:00", now)?.toISOString(),
-    "2026-10-29T13:00:00.000Z",
-  );
-  assert.throws(() => parseCollectDeadline("2026-10-29 13:00", now), /ISO-8601/);
-  assert.throws(() => parseCollectDeadline("2026-10-29T11:00:00Z", now), /future/);
+  for (const [input, milliseconds] of [
+    ["30m", 30 * 60_000],
+    ["1h", 60 * 60_000],
+    ["1h 30m", 90 * 60_000],
+    ["2d", 2 * 24 * 60 * 60_000],
+    ["2d 6h", (2 * 24 + 6) * 60 * 60_000],
+    ["1d 4h 30m", (24 + 4) * 60 * 60_000 + 30 * 60_000],
+  ] as const) {
+    assert.equal(parseCollectDeadline(input, now)?.getTime(), now + milliseconds);
+  }
+  for (const input of ["0m", "-1h", "1h 0m", "2h 1d", "1h 1h", "30", "2d 6h 2m 1m", "2026-10-29T13:00:00Z"]) {
+    assert.throws(() => parseCollectDeadline(input, now), /duration|positive/i, input);
+  }
 });
 
 test("announcement places real member pings outside the embed and shows request progress", () => {
@@ -562,7 +566,11 @@ test("only staff can view wallets, and lists are scoped to the selected request"
       JSON.stringify(payload).includes("wallet-project-b")));
     assert.ok(staff.state.replies.some((payload) =>
       JSON.stringify(payload).includes("Project B — Wallet Submissions")));
-    assert.equal(JSON.stringify(staff.state.replies).includes("wallet-project-a"), false);
+    const display = JSON.stringify(staff.state.replies);
+    assert.ok(display.includes(`<@${memberA}> • \`wallet-project-b\``));
+    assert.ok(display.includes(`<@${memberB}> • \`second-wallet-b\``));
+    assert.equal(display.includes("@ali"), false);
+    assert.equal(display.includes("wallet-project-a"), false);
 
     const denied = interactionFixture(`${collectWalletPrefix}:view:51`, false, memberA);
     await handleCollectWalletButton(
@@ -631,8 +639,8 @@ test("staff view pagination is ephemeral and bound to its opener", async () => {
 
 test("wallet export is an XLSX workbook with one multiline row per submission", async () => {
   const rows = [
-    { address: "0xabc", username: "ali" },
-    { address: "So111", username: "guro" },
+    { address: "0xabc", username: "ali", userId: memberA },
+    { address: "So111", username: "guro", userId: memberB },
   ];
   const data = await buildCollectWalletWorkbook(rows);
   const workbook = new ExcelJS.Workbook();

@@ -13,6 +13,14 @@ const defaultDependencies = {
   image: resolveSavedAuctionImage,
 };
 
+export function formatPrivateWinnerWalletLine(
+  userId: string,
+  network: string,
+  address: string,
+): string {
+  return `<@${userId}> • ${network.toUpperCase()} \`${address}\``;
+}
+
 export async function handleWinnerWalletButton(interaction: ButtonInteraction, guildId: string,
   deps = defaultDependencies): Promise<boolean> {
   const match = /^alpha-auction:(winner-details|winner-wallet|winner-wallets|winner-network:(evm|solana|btc)):(\d+)$/.exec(interaction.customId);
@@ -34,10 +42,10 @@ export async function handleWinnerWalletButton(interaction: ButtonInteraction, g
     const pages = Math.max(1, Math.ceil(winners.length / 10));
     const requested = Number(pageMatch?.[3] ?? 0);
     const page = Number.isSafeInteger(requested) ? Math.min(requested, pages - 1) : 0;
-    const embed = new EmbedBuilder().setColor(embedBorderColor).setTitle(`Winner Wallet · Auction #${id}`)
+    const embed = new EmbedBuilder().setColor(embedBorderColor).setTitle(`Winner Wallet • Auction #${id}`)
       .setDescription(winners.slice(page * 10, (page + 1) * 10).map(winner =>
         `<@${winner.userId}>\n${winner.wallet
-          ? `**${winner.wallet.network.toUpperCase()}** · \`${winner.wallet.address}\``
+          ? `${winner.wallet.network.toUpperCase()} • \`${winner.wallet.address}\``
           : winner.unavailable ? "Wallet unavailable; staff must check the original encryption key." : "No wallet has been submitted yet."}`,
       ).join("\n\n") || "No winning bids.")
       .setFooter({ text: `Private fulfillment details · Page ${page + 1}/${pages}` });

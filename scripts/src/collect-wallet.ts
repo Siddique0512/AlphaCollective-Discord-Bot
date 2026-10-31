@@ -89,7 +89,7 @@ export function collectWalletCommand() {
         .addStringOption((option) =>
           option
             .setName("deadline")
-            .setDescription("Optional ISO-8601 deadline with timezone, e.g. 2026-11-01T18:00:00Z")
+            .setDescription("30m • 1h • 1h 30m • 2d")
             .setMaxLength(40),
         )
         .addStringOption((option) =>
@@ -185,15 +185,44 @@ export function parseCollectMemberMentions(raw: string | null): string[] {
 
 export function parseCollectDeadline(raw: string | null, now = Date.now()): Date | null {
   if (!raw?.trim()) return null;
-  const value = raw.trim();
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) {
-    throw new CollectWalletInputError("Enter the deadline in ISO-8601 format with Z or an explicit UTC offset.");
+  if (!Number.isFinite(now)) {
+    throw new CollectWalletInputError("The request creation time is invalid.");
   }
-  const deadline = new Date(value);
-  if (Number.isNaN(deadline.getTime()) || deadline.getTime() <= now) {
-    throw new CollectWalletInputError("The deadline must be a valid future date and time.");
+  const units: Record<string, { order: number; milliseconds: bigint }> = {
+    d: { order: 0, milliseconds: 86_400_000n },
+    h: { order: 1, milliseconds: 3_600_000n },
+    m: { order: 2, milliseconds: 60_000n },
+  };
+  const tokens = raw.trim().split(/\s+/);
+  let previousOrder = -1;
+  let duration = 0n;
+  for (const token of tokens) {
+    const match = /^(\d+)([dhm])$/i.exec(token);
+    if (!match) {
+      throw new CollectWalletInputError(
+        "Enter a positive duration such as 30m, 1h, 1h 30m, or 2d.",
+      );
+    }
+    const unit = units[match[2]!.toLowerCase()]!;
+    const amount = BigInt(match[1]!);
+    if (amount <= 0n || unit.order <= previousOrder) {
+      throw new CollectWalletInputError(
+        "Use positive day, hour, and minute values once each, in that order.",
+      );
+    }
+    previousOrder = unit.order;
+    duration += amount * unit.milliseconds;
   }
-  return deadline;
+  if (duration <= 0n) {
+    throw new CollectWalletInputError(
+      "Enter a positive duration such as 30m, 1h, 1h 30m, or 2d.",
+    );
+  }
+  const expiry = BigInt(Math.trunc(now)) + duration;
+  if (expiry > 8_640_000_000_000_000n) {
+    throw new CollectWalletInputError("The deadline duration is too long.");
+  }
+  return new Date(Number(expiry));
 }
 
 export function buildCollectWalletAnnouncement(
@@ -256,6 +285,7 @@ export function buildCollectWalletAnnouncement(
 export interface CollectWalletDisplayRow {
   address: string;
   username: string;
+  userId: string;
 }
 
 export async function buildCollectWalletWorkbook(
@@ -452,7 +482,7 @@ export async function handleCollectWalletCommand(
     const eligibleUserIds = parseCollectMemberMentions(
       interaction.options.getString("members", false),
     );
-    const deadline = parseCollectDeadline(interaction.options.getString("deadline", false));
+    const deadlineInput = interaction.options.getString("deadline", false);
     const rawChain = interaction.options.getString("chain", false);
     if (rawChain !== null && rawChain !== "evm" &&
         rawChain !== "solana" && rawChain !== "btc") {
@@ -483,6 +513,7 @@ export async function handleCollectWalletCommand(
       throw new CollectWalletInputError("The bot needs View Channel, Read Message History, Send Messages, and Embed Links in the destination.");
     }
 
+    const deadline = parseCollectDeadline(deadlineInput);
     const request = await store.createRequest({
       guildId,
       projectName,
@@ -556,6 +587,7 @@ function decryptedRows(
   submissions: Awaited<ReturnType<CollectWalletStore["listSubmissions"]>>,
 ) {
   return submissions.map((submission) => ({
+    userId: submission.userId,
     address: decryptCollectedWallet(
       submission.walletCiphertext,
       collectWalletContext(request.guildId, request.id, submission.userId),
@@ -573,7 +605,7 @@ function buildPrivateWalletsReply(
 ) {
   const pageCount = Math.max(1, Math.ceil(total / walletPageSize));
   const content = rows.length
-    ? rows.map((row) => `\`${row.address}\` | @${escapeMarkdown(row.username)}`).join("\n")
+    ? rows.map((row) => `<@${row.userId}> • \`${row.address}\``).join("\n")
     : "No wallets have been submitted for this request.";
   const embed = new EmbedBuilder()
     .setColor(embedBorderColor)

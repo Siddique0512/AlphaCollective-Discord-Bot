@@ -11,6 +11,8 @@ import {
 import {
   adjustAlphaBalance,
   BalanceAdjustmentError,
+  buildBalanceGrantEmbed,
+  buildUserBalanceEmbed,
   handleOwnerBalanceCommand,
   isBalanceCommandOwner,
   maxAlphaBalance,
@@ -81,6 +83,76 @@ test("only staff permissions can execute balance adjustment commands", async () 
     memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
   };
   assert.equal(staff.memberPermissions.has(PermissionFlagsBits.ManageMessages), true);
+});
+
+test("balance displays use economy embeds without exposing reserved-bid details", () => {
+  const own = buildUserBalanceEmbed(1_050, "guro").toJSON();
+  assert.equal(own.title, "👑 Your Alpha$ Balance");
+  assert.deepEqual(own.fields, [{ name: "Balance", value: "1,050 Alpha$" }]);
+  assert.equal(own.footer?.text, "AlphaCollective Economy • guro");
+  assert.doesNotMatch(JSON.stringify(own), /reserved|auction bid/i);
+
+  const grant = buildBalanceGrantEmbed({
+    recipientId: ownerId,
+    amount: 1_000,
+    newBalance: 1_050,
+    reason: "Admin grant",
+  }).toJSON();
+  assert.equal(grant.title, "👑 Alpha$ Granted");
+  assert.deepEqual(grant.fields?.map(({ name, value }) => [name, value]), [
+    ["Recipient", `<@${ownerId}>`],
+    ["Amount", "+1,000 Alpha$"],
+    ["New Balance", "1,050 Alpha$"],
+    ["Reason", "Admin grant"],
+  ]);
+  assert.equal(grant.footer?.text, "AlphaCollective Economy");
+  assert.doesNotMatch(JSON.stringify(grant), /reserved|auction bid/i);
+
+  const withoutReason = buildBalanceGrantEmbed({
+    recipientId: ownerId,
+    amount: 1,
+    newBalance: 1,
+  }).toJSON();
+  assert.equal(withoutReason.fields?.some(({ name }) => name === "Reason"), false);
+});
+
+test("/addbalance returns a public grant embed and keeps its balance adjustment unchanged", async () => {
+  const replies: unknown[] = [];
+  let deferredArgs: unknown[] = [];
+  const interaction = {
+    guildId: "guild",
+    commandName: "addbalance",
+    user: { id: "staff" },
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
+    guild: { members: { async fetch(id: string) { return { id }; } } },
+    options: {
+      getUser() { return { id: ownerId }; },
+      getInteger() { return 1_000; },
+      getString() { return "Admin grant"; },
+    },
+    async deferReply(...args: unknown[]) { deferredArgs = args; },
+    async editReply(payload: unknown) { replies.push(payload); },
+  };
+  let adjustmentInput: unknown;
+  await handleOwnerBalanceCommand(interaction as never, "guild", {
+    adjust: async (input) => {
+      adjustmentInput = input;
+      return { balanceBefore: 50, balanceAfter: 1_050, reservedBalance: 0 };
+    },
+  });
+  assert.deepEqual(deferredArgs, []);
+  assert.deepEqual(adjustmentInput, {
+    guildId: "guild",
+    userId: ownerId,
+    actorId: "staff",
+    direction: "add",
+    amount: 1_000,
+    reason: "Admin grant",
+  });
+  const payload = replies[0] as { embeds?: Array<{ data?: { title?: string } }>; flags?: number };
+  assert.equal(payload.flags, undefined);
+  assert.equal(payload.embeds?.[0]?.data?.title, "👑 Alpha$ Granted");
+  assert.match(JSON.stringify(payload), /1,050 Alpha\$/);
 });
 
 test("balance adjustments are atomic, logged, and cannot make a balance negative", async () => {

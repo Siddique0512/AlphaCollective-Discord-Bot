@@ -1,39 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
-
-const sessionSecretFingerprintContext =
-  "AlphaCollective SESSION_SECRET continuity check v1";
-const sessionSecretFingerprintEnv =
-  "ALPHA_SESSION_SECRET_EXPECTED_FINGERPRINT";
-
-export function compareSessionSecretFingerprint(secret, expectedFingerprint) {
-  if (
-    typeof secret !== "string" ||
-    !secret ||
-    typeof expectedFingerprint !== "string" ||
-    !/^[\da-f]{64}$/i.test(expectedFingerprint)
-  ) {
-    return "MISMATCH";
-  }
-  const actual = createHmac("sha256", secret)
-    .update(sessionSecretFingerprintContext)
-    .digest();
-  const expected = Buffer.from(expectedFingerprint, "hex");
-  return timingSafeEqual(actual, expected) ? "MATCH" : "MISMATCH";
-}
-
-export function runSessionSecretFingerprintCheck({
-  env = process.env,
-  log = console.info,
-} = {}) {
-  const expected = env[sessionSecretFingerprintEnv];
-  if (expected === undefined) return null;
-  const result = compareSessionSecretFingerprint(env.SESSION_SECRET, expected);
-  delete env[sessionSecretFingerprintEnv];
-  log(`SESSION_SECRET fingerprint comparison: ${result}`);
-  return result;
-}
 
 // One supervised gateway and one health API, not two independent bot workflows.
 // If either exits, fail the service so hosting can restart the complete pair.
@@ -50,7 +16,6 @@ export function startProduction({
   shutdownMs = 15_000,
   gatewayEnabled = productionGatewayEnabled(process.env.ALPHA_PRODUCTION_GATEWAY_ENABLED),
 } = {}) {
-  const sessionSecretDiagnostic = runSessionSecretFingerprintCheck();
   const children = new Set();
   let stopping = false;
   let exitCode = 0;
@@ -72,11 +37,11 @@ export function startProduction({
     }, shutdownMs);
     finish();
   };
-  const launch = (file, ipc = false, extraEnv = {}) => {
+  const launch = (file, ipc = false) => {
     const child = spawn(process.execPath, ["--enable-source-maps", file], {
       stdio: ipc ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
       env: { ...process.env, NODE_ENV: "production", ALPHA_BOT_ENABLED: "true",
-        ALPHA_WAIT_FOR_GATEWAY_LOCK: ipc ? "true" : "false", ...extraEnv },
+        ALPHA_WAIT_FOR_GATEWAY_LOCK: ipc ? "true" : "false" },
     });
     children.add(child);
     child.once("error", () => stop(1));
@@ -95,11 +60,7 @@ export function startProduction({
   launch(apiFile);
   if (gatewayEnabled) {
     console.info("Production health API starting; Discord connection is pending exclusive gateway ownership.");
-    const bot = launch(
-      botFile,
-      true,
-      sessionSecretDiagnostic ? { ALPHA_SKIP_COMMAND_SYNC: "true" } : {},
-    );
+    const bot = launch(botFile, true);
     bot.on("message", (message) => {
       if (stopping || message?.type !== "alpha-bot-ready") return;
       clearTimeout(startupTimer);

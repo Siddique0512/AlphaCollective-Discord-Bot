@@ -1,9 +1,11 @@
 import { and, eq, sql, sum } from "drizzle-orm";
 import {
+  EmbedBuilder,
   MessageFlags,
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from "discord.js";
+import type { Logger } from "pino";
 import {
   alphaAuctionBidsTable,
   alphaAuctionsTable,
@@ -15,6 +17,7 @@ import {
   hasAuthorizedStaffPermissions,
   staffDefaultMemberPermissions,
 } from "./staff-permissions";
+import { embedBorderColor } from "./embed-theme";
 
 export const maxAlphaBalance = 2_147_483_647;
 const ownerIdPattern = /^\d{17,20}$/;
@@ -29,6 +32,41 @@ export class BalanceAdjustmentError extends Error {
     super(message);
     this.name = "BalanceAdjustmentError";
   }
+}
+
+export function buildUserBalanceEmbed(balance: number, username: string) {
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("👑 Your Alpha$ Balance")
+    .addFields({ name: "Balance", value: `${balance.toLocaleString()} Alpha$` })
+    .setFooter({ text: `AlphaCollective Economy • ${username}` });
+}
+
+export function buildBalanceGrantEmbed(input: {
+  recipientId: string;
+  amount: number;
+  newBalance: number;
+  reason?: string | null;
+}) {
+  const embed = new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("👑 Alpha$ Granted")
+    .addFields(
+      { name: "Recipient", value: `<@${input.recipientId}>` },
+      { name: "Amount", value: `+${input.amount.toLocaleString()} Alpha$` },
+      { name: "New Balance", value: `${input.newBalance.toLocaleString()} Alpha$` },
+    );
+  const reason = input.reason?.trim();
+  if (reason) embed.addFields({ name: "Reason", value: reason });
+  return embed.setFooter({ text: "AlphaCollective Economy" });
+}
+
+export function buildBalanceAdjustmentFailureEmbed(message: string) {
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("👑 Alpha$ Adjustment Failed")
+    .setDescription(message)
+    .setFooter({ text: "AlphaCollective Economy" });
 }
 
 export function getConfiguredBotOwnerId(): string | undefined {
@@ -178,7 +216,7 @@ export async function adjustAlphaBalance(input: {
       balanceBefore < input.amount
     ) {
       throw new BalanceAdjustmentError(
-        "The member does not have enough available Alpha$ to remove that amount. Active auction bids remain reserved.",
+        "The member does not have enough available Alpha$ to remove that amount.",
         "insufficient_balance",
       );
     }
@@ -199,7 +237,7 @@ export async function adjustAlphaBalance(input: {
     const reservedBalance = Number(reservedRecord?.amount ?? 0);
     if (balanceAfter + reservedBalance > maxAlphaBalance) {
       throw new BalanceAdjustmentError(
-        "That addition would exceed the maximum supported Alpha$ balance, including reserved bids.",
+        "That addition would exceed the maximum supported Alpha$ balance.",
         "balance_limit",
       );
     }
@@ -232,6 +270,10 @@ export async function adjustAlphaBalance(input: {
 export async function handleOwnerBalanceCommand(
   interaction: ChatInputCommandInteraction,
   guildId: string,
+  dependencies: {
+    adjust?: typeof adjustAlphaBalance;
+    logger?: Pick<Logger, "error">;
+  } = {},
 ) {
   if (!hasAuthorizedStaffPermissions(interaction.memberPermissions)) {
     await interaction.reply({
@@ -249,26 +291,29 @@ export async function handleOwnerBalanceCommand(
     return;
   }
 
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const direction: BalanceAdjustmentDirection =
+    interaction.commandName === "addbalance" ? "add" : "remove";
+  if (direction === "add") await interaction.deferReply();
+  else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const memberUser = interaction.options.getUser("member", true);
   const member = await interaction.guild?.members
     .fetch(memberUser.id)
     .catch(() => null);
   if (!member) {
-    await interaction.editReply(
-      "Choose a member who is currently in the configured server.",
-    );
+    const message = "Choose a member who is currently in the configured server.";
+    await interaction.editReply(direction === "add"
+      ? { embeds: [buildBalanceAdjustmentFailureEmbed(message)] }
+      : message);
     return;
   }
 
-  const direction: BalanceAdjustmentDirection =
-    interaction.commandName === "addbalance" ? "add" : "remove";
   const amount = interaction.options.getInteger("amount", true);
   const reason = interaction.options.getString("reason")?.trim() || null;
 
+  let adjustment: Awaited<ReturnType<typeof adjustAlphaBalance>>;
   try {
-    const adjustment = await adjustAlphaBalance({
+    adjustment = await (dependencies.adjust ?? adjustAlphaBalance)({
       guildId,
       userId: member.id,
       actorId: interaction.user.id,
@@ -276,22 +321,36 @@ export async function handleOwnerBalanceCommand(
       amount,
       reason,
     });
-
-    const reservedBalance = adjustment.reservedBalance;
-    const actionPastTense = direction === "add" ? "Added" : "Removed";
-
-    await interaction.editReply(
-      `${actionPastTense} **${amount.toLocaleString()} Alpha$** ${
-        direction === "add" ? "to" : "from"
-      } <@${member.id}>. Updated total balance: **${(
-        adjustment.balanceAfter + reservedBalance
-      ).toLocaleString()} Alpha$** (${adjustment.balanceAfter.toLocaleString()} available, ${reservedBalance.toLocaleString()} reserved by active auction bids).`,
-    );
   } catch (error) {
-    if (error instanceof BalanceAdjustmentError) {
-      await interaction.editReply(error.message);
-      return;
+    if (!(error instanceof BalanceAdjustmentError)) {
+      dependencies.logger?.error(
+        { err: error, guildId, userId: interaction.user.id },
+        "Alpha$ balance adjustment failed.",
+      );
     }
-    throw error;
+    const message = error instanceof BalanceAdjustmentError
+      ? error.message
+      : "The balance adjustment could not be completed. Check its current status before retrying.";
+    await interaction.editReply(direction === "add"
+      ? { embeds: [buildBalanceAdjustmentFailureEmbed(message)] }
+      : message);
+    return;
+  }
+
+  const totalBalance = adjustment.balanceAfter + adjustment.reservedBalance;
+  if (direction === "add") {
+    await interaction.editReply({
+      embeds: [buildBalanceGrantEmbed({
+        recipientId: member.id,
+        amount,
+        newBalance: totalBalance,
+        reason,
+      })],
+      allowedMentions: { parse: [] },
+    });
+  } else {
+    await interaction.editReply(
+      `Removed **${amount.toLocaleString()} Alpha$** from <@${member.id}>. Updated total balance: **${totalBalance.toLocaleString()} Alpha$**.`,
+    );
   }
 }

@@ -30,7 +30,11 @@ import {
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
 import { buildBidModal, buildPrivateSubmitWalletButton } from "./auction-bid-form";
-import { handleWinnerWalletButton, handleWinnerWalletModal } from "./auction-winner-wallet-discord";
+import {
+  formatPrivateWinnerWalletLine,
+  handleWinnerWalletButton,
+  handleWinnerWalletModal,
+} from "./auction-winner-wallet-discord";
 import { getWinnerWallets } from "./auction-winner-wallets";
 import { WalletError } from "./auction-wallet";
 import { dispatchAuctionAnnouncements, PostgresAuctionOutbox } from "./auction-announcements";
@@ -388,7 +392,11 @@ async function showStaffResults(
             const winner = walletResults?.winners.find(entry => entry.userId === bid.userId);
             if (winner?.unavailable) return `${bid.userId}: Wallet unavailable; owner must verify the original encryption key.`;
             if (!winner?.wallet) return `${bid.userId}: No wallet has been submitted yet.`;
-            return `${bid.userId}: ${winner.wallet.network.toUpperCase()} ${winner.wallet.address}`;
+            return formatPrivateWinnerWalletLine(
+              bid.userId,
+              winner.wallet.network,
+              winner.wallet.address,
+            );
           })].join("\n")), { name: `auction-${auctionId}-winner-wallets.txt` })] : [],
       allowedMentions: { parse: [] },
     }, value => interaction.editReply(value));

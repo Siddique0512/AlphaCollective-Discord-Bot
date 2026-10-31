@@ -11,11 +11,9 @@ function walletLine(
 ): string | undefined {
   const explorer = walletExplorer(chain, address);
   if (!explorer) return;
-  const shortened = `${address.slice(0, 6)}.....${address.slice(-8)}`;
   const label = classification === "Degen" || classification === "Sniper"
     ? classification : "Wallet";
-  // The full address exists only in the clickable explorer destination.
-  return `"${label}" - [${shortened}](${explorer})`;
+  return `"${label}" - [\`${address}\`](${explorer})`;
 }
 
 function walletCoverage(alert: MintAlert): string {

@@ -36,6 +36,7 @@ import {
 } from "./auction-discord";
 import { auctionButtonPrefix } from "./auction-view";
 import {
+  buildUserBalanceEmbed,
   getConfiguredBotOwnerId,
   handleOwnerBalanceCommand,
   ownerBalanceCommands,
@@ -438,7 +439,12 @@ async function handleBalanceCommand(
   const reservedBalance = Number(reservedRecord?.amount ?? 0);
 
   await interaction.reply({
-    content: `Your total balance is **${(record.balance + reservedBalance).toLocaleString()} Alpha$** (${record.balance.toLocaleString()} available, ${reservedBalance.toLocaleString()} reserved by active auction bids).`,
+    embeds: [
+      buildUserBalanceEmbed(
+        record.balance + reservedBalance,
+        interaction.user.username,
+      ),
+    ],
   });
 }
 
@@ -803,7 +809,7 @@ async function main() {
                   interaction.commandName === "removebalance" ||
                   interaction.commandName === "remove"
                 ? (commandInteraction: ChatInputCommandInteraction) =>
-                    handleOwnerBalanceCommand(commandInteraction, guildId)
+                    handleOwnerBalanceCommand(commandInteraction, guildId, { logger })
               : undefined;
 
       if (!commandHandler) return;
@@ -867,69 +873,65 @@ async function main() {
   } catch {
     logger.error("Tessera daily mints could not initialize; existing bot features remain available.");
   }
-  if (process.env.ALPHA_SKIP_COMMAND_SYNC === "true") {
-    logger.info("Skipped Discord command sync for the one-time SESSION_SECRET check.");
-  } else {
-    await registerBalanceCommand();
-    await registerLeaderboardCommand();
-    await registerOwnerBalanceCommands();
-    await reconcileEmbedCommands();
-    await registerAuctionCommand(token, clientId, guildId);
-    logger.info({ guildId }, "Registered the /auction command.");
-    try {
-      await registerMarketplaceCommand(token, clientId, guildId);
-      logger.info({ guildId }, "Registered the /marketplace command.");
-    } catch (error) {
-      logger.error(
-        { err: error, guildId },
-        "Could not register /marketplace; other command definitions were preserved.",
-      );
-    }
-    try {
-      await registerCollectWalletCommand(token, clientId, guildId);
-      logger.info({ guildId }, "Registered the /collect wallet command.");
-    } catch (error) {
-      logger.error(
-        { err: error, guildId },
-        "Could not safely register /collect wallet; other commands were preserved.",
-      );
-    }
-    await registerRaidCommand(token, clientId, guildId);
-    logger.info({ guildId }, "Registered the /raid command.");
-    try {
-      await registerMintsCommand(token, clientId, guildId);
-      logger.info({ guildId }, "Registered the /mints edit command.");
-    } catch (error) {
-      logger.error({ err: error, guildId }, "Could not register the /mints command.");
-    }
-    try {
-      await registerRaidsLeaderboardCommand(token, clientId, guildId);
-      logger.info({ guildId }, "Registered the /raids leaderboard command.");
-    } catch (error) {
-      logger.error(
-        { err: error, guildId },
-        "Could not safely register /raids leaderboard; existing /raids command definitions were preserved.",
-      );
-    }
-    try {
-      await syncRetiredCommands(new REST({ version: "10" }).setToken(token), clientId, guildId, true);
-    } catch {
-      logger.error("Could not clean up retired commands; retry command synchronization without restarting another gateway.");
-    }
-    try {
-      const staffCommandUpdates = await syncStaffCommandPermissions(
-        new REST({ version: "10" }).setToken(token),
-        clientId,
-        guildId,
-        true,
-      );
-      logger.info(
-        { updatedCount: staffCommandUpdates.length },
-        "Applied staff-only visibility to retained privileged commands.",
-      );
-    } catch (error) {
-      logger.error({ err: error }, "Could not apply staff-only slash-command permissions.");
-    }
+  await registerBalanceCommand();
+  await registerLeaderboardCommand();
+  await registerOwnerBalanceCommands();
+  await reconcileEmbedCommands();
+  await registerAuctionCommand(token, clientId, guildId);
+  logger.info({ guildId }, "Registered the /auction command.");
+  try {
+    await registerMarketplaceCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /marketplace command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not register /marketplace; other command definitions were preserved.",
+    );
+  }
+  try {
+    await registerCollectWalletCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /collect wallet command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not safely register /collect wallet; other commands were preserved.",
+    );
+  }
+  await registerRaidCommand(token, clientId, guildId);
+  logger.info({ guildId }, "Registered the /raid command.");
+  try {
+    await registerMintsCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /mints edit command.");
+  } catch (error) {
+    logger.error({ err: error, guildId }, "Could not register the /mints command.");
+  }
+  try {
+    await registerRaidsLeaderboardCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /raids leaderboard command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not safely register /raids leaderboard; existing /raids command definitions were preserved.",
+    );
+  }
+  try {
+    await syncRetiredCommands(new REST({ version: "10" }).setToken(token), clientId, guildId, true);
+  } catch {
+    logger.error("Could not clean up retired commands; retry command synchronization without restarting another gateway.");
+  }
+  try {
+    const staffCommandUpdates = await syncStaffCommandPermissions(
+      new REST({ version: "10" }).setToken(token),
+      clientId,
+      guildId,
+      true,
+    );
+    logger.info(
+      { updatedCount: staffCommandUpdates.length },
+      "Applied staff-only visibility to retained privileged commands.",
+    );
+  } catch (error) {
+    logger.error({ err: error }, "Could not apply staff-only slash-command permissions.");
   }
   await seedGuildBalances();
   if (!getConfiguredBotOwnerId()) {

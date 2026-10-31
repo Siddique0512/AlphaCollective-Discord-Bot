@@ -7,4 +7,5 @@
 - [Mint alert policy](alpha-mint-policy.md) — Preserve OpenSea safeguards; use neutral wallet labels when chain-specific history or verified launch timing is unavailable.
 - [Database schema diff safety](database-schema-diff-safety.md) — Review economy key/sequence drift; table-filtered Drizzle pushes can still propose unrelated sequence drops.
 - [Auction wallet protection](auction-wallet-protection.md) — Keep receiving wallets private, preserve legacy bids and retain encryption-key continuity across hosting changes.
+- [Wallet display format](wallet-display-format.md) — Show complete wallet addresses in copyable inline code; keep private views behind their existing permissions.
 - [Auction banner source](auction-banner-policy.md) — Winner announcements and winning-bid details reuse the saved auction image, with no X lookup or token.

@@ -262,7 +262,7 @@ test("provider errors disclose only status, not API keys or remote error bodies"
   await assert.rejects(providerFixture({ fail: 429 }).provider.enrich([event]),
     (error: unknown) => error instanceof OpenSeaError && error.message === "OpenSea HTTP 429");
 });
-test("embed uses near-black, abbreviated linked wallets, and allows exactly one role ping", () => {
+test("embed uses near-black, full copyable linked wallets, and allows exactly one role ping", () => {
   const secondWallet = `0x${"c".repeat(40)}`;
   const message = buildMintAlert({ ...alert, wallets: [wallet, secondWallet],
     observationWindow: { start: 900, end: 950 }, floor: "0.000359 ETH",
@@ -272,11 +272,11 @@ test("embed uses near-black, abbreviated linked wallets, and allows exactly one 
   assert.deepEqual(message.allowedMentions?.roles, [mintRoleId]);
   const embed = JSON.parse(JSON.stringify(message.embeds?.[0]));
   assert.equal(embed.color, 0x111111);
-  assert.ok(embed.description.includes(`[0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})`));
-  assert.ok(embed.description.includes(`[0xcccc.....cccccccc](https://explorer.inkonchain.com/address/${secondWallet})`));
+  assert.ok(embed.description.includes(`[\`${wallet}\`](https://explorer.inkonchain.com/address/${wallet})`));
+  assert.ok(embed.description.includes(`[\`${secondWallet}\`](https://explorer.inkonchain.com/address/${secondWallet})`));
   const visibleDescription = embed.description.replace(/\]\(https:\/\/[^)]+\)/g, "]");
-  assert.ok(!visibleDescription.includes(wallet));
-  assert.ok(!visibleDescription.includes(secondWallet));
+  assert.ok(visibleDescription.includes(wallet));
+  assert.ok(visibleDescription.includes(secondWallet));
   const row = JSON.parse(JSON.stringify(message.components?.[0]));
   assert.deepEqual(row.components.map((button: { label: string }) => button.label), ["OpenSea"]);
 });
@@ -327,7 +327,7 @@ test("mint embed has only the requested sections in order and removes safety/con
   assert.equal(embed.title, "🔔 Example");
   assert.equal(embed.description, [
     "**Mint Wallets**",
-    `"Wallet" - [0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})`,
+    `"Wallet" - [\`${wallet}\`](https://explorer.inkonchain.com/address/${wallet})`,
     "",
     "**⏱️ Wallet Coverage:** 0h",
     "",
@@ -362,7 +362,7 @@ test("verified wallet classification and ETH/USD estimate appear only when evide
     floorUsd: 1.08,
     walletClassifications: { [wallet]: "Degen" },
   }).embeds?.[0]));
-  assert.ok(embed.description.includes(`"Degen" - [0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})`));
+  assert.ok(embed.description.includes(`"Degen" - [\`${wallet}\`](https://explorer.inkonchain.com/address/${wallet})`));
   assert.ok(embed.description.includes("0.000359 ETH (≈ $1.08)"));
 });
 test("wallets use the neutral label without transaction-level degen or sniper evidence", () => {
@@ -382,7 +382,7 @@ test("wallet output prefers three valid wallets and uses each network's exact ex
   assert.ok((longList.description.match(/"Wallet" - \[/g) ?? []).length <= 6);
   for (const wallet of wallets.slice(0, 3)) {
     assert.ok(longList.description.includes(
-      `[${wallet.slice(0, 6)}.....${wallet.slice(-8)}](https://explorer.inkonchain.com/address/${wallet})`));
+      `[\`${wallet}\`](https://explorer.inkonchain.com/address/${wallet})`));
   }
   const networks = [
     ["ethereum", "Ethereum", "https://etherscan.io/address/"],
@@ -434,7 +434,7 @@ test("mint embed renders sections once and in the required order", () => {
     assert.equal(description.split(section).length - 1, 1);
   }
   assert.ok(description.includes(
-    `"Wallet" - [0xbbbb.....bbbbbbbb](https://explorer.inkonchain.com/address/${wallet})\n\n**⏱️ Wallet Coverage:**`));
+    `"Wallet" - [\`${wallet}\`](https://explorer.inkonchain.com/address/${wallet})\n\n**⏱️ Wallet Coverage:**`));
   assert.ok(description.includes('0h\n\n**🔥 OpenSea recorded 1 mint events**'));
   assert.ok(description.includes('**🔥 OpenSea recorded 1 mint events**\n\n**💰 Floor Price**'));
   assert.ok(description.includes("Unavailable (no verified floor price)\n\n**🎟️ Mint Progress**"));

@@ -5,7 +5,11 @@ import { ButtonInteraction, MessageFlags, PermissionFlagsBits, PermissionsBitFie
 import { pool, type AlphaAuction, type AlphaAuctionBid } from "@workspace/db";
 import { AuctionError } from "./auction-service";
 import { getWinnerWallets } from "./auction-winner-wallets";
-import { handleWinnerWalletButton, handleWinnerWalletModal } from "./auction-winner-wallet-discord";
+import {
+  formatPrivateWinnerWalletLine,
+  handleWinnerWalletButton,
+  handleWinnerWalletModal,
+} from "./auction-winner-wallet-discord";
 import { buildAuctionWinnerPages } from "./auction-view";
 
 after(() => pool.end());
@@ -14,6 +18,12 @@ const wallets = [
   { network: "solana" as const, address: "So11111111111111111111111111111111111111112" },
   { network: "btc" as const, address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa" },
 ];
+test("private winner wallet export keeps full addresses copyable with the winner mention", () => {
+  assert.equal(
+    formatPrivateWinnerWalletLine("123", "evm", wallets[0]!.address),
+    `<@123> • EVM \`${wallets[0]!.address}\``,
+  );
+});
 const auction = { id: 12, guildId: "guild", title: "Private wallet auction",
   status: "completed", spotType: "WL", burnPercentage: 40, treasuryPercentage: 60,
   imageUrl: null } as AlphaAuction;
@@ -153,8 +163,12 @@ test("staff wallet retrieval is ephemeral, shows network/address, and handles mi
   const f = fixture("alpha-auction:winner-wallets:12", true);
   await handleWinnerWalletButton(f.mock as unknown as ButtonInteraction, "guild", dependencies());
   assert.equal(f.isPrivate(), true);
-  assert.ok(JSON.stringify(f.responses).includes(wallets[0]!.address));
-  assert.match(JSON.stringify(f.responses), /EVM/);
+  const rendered = JSON.stringify(f.responses);
+  assert.ok(rendered.includes(wallets[0]!.address));
+  assert.ok(rendered.includes(`Winner Wallet • Auction #12`));
+  const embed = (f.responses[0] as { embeds?: Array<{ data?: { description?: string } }> })
+    .embeds?.[0]?.data?.description;
+  assert.ok(embed?.includes(`<@123>\nEVM • \`${wallets[0]!.address}\``));
   const empty = fixture("alpha-auction:winner-wallets:12", true);
   await handleWinnerWalletButton(empty.mock as unknown as ButtonInteraction, "guild", {
     ...dependencies(),
