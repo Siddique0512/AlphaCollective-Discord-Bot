@@ -510,9 +510,12 @@ class MemoryStore implements MintStore {
   claims = new Map<string, string>();
   messages = 0;
   cooling = false;
-  async ready() { return !this.cooling; }
-  async cursor() { return { ...this.state }; }
-  async save(cursor: MintCursor) { this.state = { ...cursor }; }
+  readyCalls = 0;
+  cursorCalls = 0;
+  saveCalls = 0;
+  async ready() { this.readyCalls++; return !this.cooling; }
+  async cursor() { this.cursorCalls++; return { ...this.state }; }
+  async save(cursor: MintCursor) { this.saveCalls++; this.state = { ...cursor }; }
   async exists(chain: string, contract: string) { return this.claims.has(`${chain}:${contract}`); }
   async claim(value: MintAlert) {
     const key = `${value.chain}:${value.contract}`;
@@ -552,6 +555,21 @@ test("duplicate events, concurrent ticks and restarted workers send one alert on
   assert.equal(fixture.sends, 1);
   assert.equal(restarted.sends, 0);
   assert.equal(fixture.store.messages, 1);
+});
+test("idle minute polls reuse the in-memory cursor and cooldown without database reads or writes", async () => {
+  class CachedStore extends MemoryStore {
+    cooldownReads = 0;
+    async cooldownUntil() { this.cooldownReads++; return undefined; }
+  }
+  const store = new CachedStore();
+  const provider = { async events() { return { events: [] }; }, async enrich() { return undefined; } };
+  const poller = new MintPoller(provider, store, async () => "unused", logger, () => 1000);
+  await poller.tick();
+  await poller.tick();
+  assert.equal(store.cooldownReads, 1);
+  assert.equal(store.cursorCalls, 1);
+  assert.equal(store.readyCalls, 0);
+  assert.equal(store.saveCalls, 0);
 });
 test("uncertain sends retain a durable claim and never trigger automatic duplicate pings", async () => {
   const fixture = pollFixture({ sendFail: true });

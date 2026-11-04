@@ -60,12 +60,13 @@ test("X post links are constrained to direct HTTPS X status URLs", () => {
   );
 });
 
-test("raid slash command keeps management and correctly spelled review commands but removes entries", () => {
+test("raid slash command keeps management and plural review command, removes retired entries and singular command", () => {
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
-  assert.deepEqual(subcommands, ["create", "edit", "end", "submissions", "submission"]);
+  assert.deepEqual(subcommands, ["create", "edit", "end", "submissions"]);
   assert.equal(subcommands.includes("entries"), false);
   assert.equal(subcommands.includes("submition"), false);
+  assert.equal(subcommands.includes("submission"), false);
   assert.equal(command.default_member_permissions, String(
     PermissionFlagsBits.Administrator |
       PermissionFlagsBits.ManageGuild |

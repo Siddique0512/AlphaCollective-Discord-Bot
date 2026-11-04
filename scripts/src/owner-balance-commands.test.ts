@@ -36,7 +36,7 @@ test("staff balance slash commands require a member and positive integer amount"
     default_member_permissions?: string;
     options: Array<Record<string, unknown>>;
   }>;
-  assert.deepEqual(commands.map((command) => command.name), ["addbalance", "removebalance", "remove"]);
+  assert.deepEqual(commands.map((command) => command.name), ["addbalance", "removebalance"]);
 
   for (const command of commands.slice(0, 2)) {
     assert.equal(command.default_member_permissions, String(staffDefaultMemberPermissions));
@@ -53,8 +53,6 @@ test("staff balance slash commands require a member and positive integer amount"
       false,
     );
   }
-  assert.equal(commands[2]?.default_member_permissions, String(staffDefaultMemberPermissions));
-  assert.equal(commands[2]?.options[0]?.name, "balance");
 });
 
 test("only staff permissions can execute balance adjustment commands", async () => {

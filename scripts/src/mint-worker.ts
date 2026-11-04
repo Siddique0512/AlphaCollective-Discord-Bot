@@ -35,6 +35,13 @@ export class MintPoller {
     return this.running ??= this.poll().finally(() => { this.running = undefined; });
   }
   async stop() { this.abort.abort(); await this.running?.catch(() => {}); }
+  private async readCooldownUntil(fallback?: number) {
+    try {
+      return await this.store.cooldownUntil?.() ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
   private async poll() {
     const now = this.now();
     if (!this.initialized) {
@@ -94,19 +101,23 @@ export class MintPoller {
         if (this.abort.signal.aborted) return;
         if (alert.timestamp < this.now() - 15 * 60) continue;
         if (!await this.store.claim(alert)) {
-          this.cooldownUntilMs = await this.store.cooldownUntil?.();
+          this.cooldownUntilMs = await this.readCooldownUntil(
+            (this.now() + 60) * 1000,
+          );
           return;
         }
-        this.cooldownUntilMs = await this.store.cooldownUntil?.();
+        this.cooldownUntilMs = await this.readCooldownUntil(
+          (this.now() + 15 * 60) * 1000,
+        );
         try {
           const messageId = await this.send(alert);
           await this.store.sent(alert, messageId);
-          this.cooldownUntilMs = await this.store.cooldownUntil?.() ?? this.cooldownUntilMs;
+          this.cooldownUntilMs = await this.readCooldownUntil(this.cooldownUntilMs);
         } catch {
           // Discord send + SQL cannot be one transaction. Never re-ping after
           // ambiguous delivery or a crash: retained claims need manual review.
           await this.store.uncertain(alert);
-          this.cooldownUntilMs = await this.store.cooldownUntil?.() ?? this.cooldownUntilMs;
+          this.cooldownUntilMs = await this.readCooldownUntil(this.cooldownUntilMs);
           this.logger.error({ chain: alert.chain, collection: alert.slug },
             "Mint alert delivery uncertain; automatic resend suppressed. Check channel before manual recovery.");
         }

@@ -11,6 +11,7 @@ import {
   createMarketplaceCheckout,
   createMarketplaceItem,
   expireMarketplaceCheckouts,
+  getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
   getMarketplaceSettings,
   getMarketplacePurchaseWallet,
@@ -348,7 +349,11 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       await seedBalance("buyer", 100);
       const item = await addItem({ quantity: 1 });
       const start = new Date("2026-01-01T00:00:00Z");
-      await checkout(item.id, "buyer", 1, 0, start);
+      const pending = await checkout(item.id, "buyer", 1, 0, start);
+      assert.equal(
+        (await getNextMarketplaceCheckoutDeadline(databases[0]!, "isolated-market"))?.getTime(),
+        pending.expiresAt.getTime(),
+      );
       const expiredCount = await expireMarketplaceCheckouts(
         new Date(start.getTime() + 16 * 60 * 1000),
         databases[0]!,

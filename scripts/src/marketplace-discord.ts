@@ -109,6 +109,7 @@ export function startMarketplaceMaintenance(
         }
         return 60 * 60 * 1000;
       }
+      return undefined;
     },
     nextDeadline: () => unavailableLogged
       ? Promise.resolve(undefined)

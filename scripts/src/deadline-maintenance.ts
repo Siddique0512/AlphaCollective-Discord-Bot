@@ -79,6 +79,7 @@ export function startDeadlineMaintenance(options: DeadlineMaintenanceOptions) {
     }
   };
 
+  schedule(0);
   return {
     wake() {
       if (stopped) return;

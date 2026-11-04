@@ -16,6 +16,7 @@ import {
   cancelAuctionBid,
   createAuction,
   editAuction,
+  getNextOpenAuctionDeadline,
   getOpenAuctionsDue,
   getTreasuryBalance,
   getTreasuryHistory,
@@ -99,12 +100,17 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     assert.equal(beforeSettlement.find((row) => row.userId === loserId)?.balance, 345);
     assert.equal(beforeSettlement.find((row) => row.userId === cancellerId)?.balance, 500);
 
+    const scheduledEnd = new Date(Date.now() - 1_000);
     await db
       .update(alphaAuctionsTable)
-      .set({ endsAt: new Date(Date.now() - 1_000) })
+      .set({ endsAt: scheduledEnd })
       .where(eq(alphaAuctionsTable.id, auction.id));
     const dueAuctions = await getOpenAuctionsDue(guildId);
     assert.ok(dueAuctions.some((due) => due.auctionId === auction.id));
+    assert.equal(
+      (await getNextOpenAuctionDeadline(guildId))?.getTime(),
+      scheduledEnd.getTime(),
+    );
     const settlement = await settleAuction(guildId, auction.id);
     assert.equal(settlement.settled, true);
     assert.equal(settlement.winners.length, 1);

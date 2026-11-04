@@ -12,7 +12,15 @@ test("retirement targets requested auction, raid, and quality paths, preserving 
     options: ["settings", "configure", "review"].map(sub) }), null);
   assert.deepEqual(retiredCommandPatch({ id: "raid", name: "raid", type: 1,
     options: ["create", "entries", "submission", "submissions", "submition"].map(sub) }),
-  ["create", "submission", "submissions"].map(sub));
+  ["create", "submissions"].map(sub));
+  assert.deepEqual(retiredCommandPatch({ id: "collect", name: "collect", type: 1,
+    options: [sub("wallet"), sub("future")] }), [sub("future")]);
+  assert.equal(retiredCommandPatch({ id: "collect-only", name: "collect", type: 1,
+    options: [sub("wallet")] }), null);
+  assert.deepEqual(retiredCommandPatch({ id: "remove", name: "remove", type: 1,
+    options: [sub("balance"), sub("future")] }), [sub("future")]);
+  assert.equal(retiredCommandPatch({ id: "remove-only", name: "remove", type: 1,
+    options: [sub("balance")] }), null);
   assert.deepEqual(retiredCommandPatch({ id: "c", name: "mint", type: 1,
     options: [{ name: "quality", type: 2, options: ["review", "settings", "configure", "future"].map(sub) }, sub("alerts")] }),
   [{ name: "quality", type: 2, options: [sub("future")] }, sub("alerts")]);
@@ -30,6 +38,8 @@ test("guild/global synchronization uses targeted patches/deletes and verifies li
       { id: "raid-id", name: "raid", type: 1, options: [
         sub("create"), sub("entries"), sub("submission"), sub("submissions"), sub("submition"),
       ] },
+      { id: "collect-id", name: "collect", type: 1, options: [sub("wallet")] },
+      { id: "remove-id", name: "remove", type: 1, options: [sub("balance")] },
     ],
     "/applications/app/commands": [
       { id: "mint-id", name: "mint", type: 1, options: [
@@ -58,21 +68,23 @@ test("guild/global synchronization uses targeted patches/deletes and verifies li
   };
   const preview = await syncRetiredCommands(rest, "app", "guild");
   assert.equal(calls.length, 0);
-  assert.equal(preview[0]?.remainingTargets, 3);
+  assert.equal(preview[0]?.remainingTargets, 5);
   const result = await syncRetiredCommands(rest, "app", "guild", true);
   assert.deepEqual(result.map(item => item.remainingTargets), [0, 0]);
   assert.deepEqual(calls, [
     "patch /applications/app/guilds/guild/commands/auction-id",
     "delete /applications/app/guilds/guild/commands/quality-id",
     "patch /applications/app/guilds/guild/commands/raid-id",
+    "delete /applications/app/guilds/guild/commands/collect-id",
+    "delete /applications/app/guilds/guild/commands/remove-id",
     "patch /applications/app/commands/mint-id",
   ]);
   assert.deepEqual(commandPaths(data["/applications/app/guilds/guild/commands"]!), [
-    "auction create", "raid create", "raid submission", "raid submissions",
+    "auction create", "raid create", "raid submissions",
   ]);
   assert.deepEqual(commandPaths(data["/applications/app/commands"]!), ["mint alerts", "balance"]);
   await syncRetiredCommands(rest, "app", "guild", true);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
 });
 
 test("staff visibility sync patches only the requested command roots in both scopes", async () => {

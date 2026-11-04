@@ -10,7 +10,7 @@ import {
   alphaTreasuryTransactionsTable, db, pool,
 } from "@workspace/db";
 import { createAuction, placeAuctionBid, cancelAuctionBid, settleAuction } from "./auction-service";
-import { approveRaidSubmission, createRaid, editRaid, endExpiredRaids, getRaid, listRaidEntries, submitRaidProof, type RaidTask } from "./raid-service";
+import { approveRaidSubmission, createRaid, editRaid, endExpiredRaids, getNextActiveRaidDeadline, getRaid, listRaidEntries, submitRaidProof, type RaidTask } from "./raid-service";
 import {
   adjustAlphaBalance,
   BalanceAdjustmentError,
@@ -58,14 +58,23 @@ test("raid expiry is idempotent, scoped, persistent, and disables proof buttons"
   await fixture(async (guildId) => {
     const due = await createRaid(raidInput(guildId));
     const future = await createRaid(raidInput(guildId));
-    await db.update(alphaRaidsTable).set({ endsAt: new Date(Date.now() - 1_000) })
+    const overdueAt = new Date(Date.now() - 1_000);
+    await db.update(alphaRaidsTable).set({ endsAt: overdueAt })
       .where(eq(alphaRaidsTable.id, due.id));
+    assert.equal(
+      (await getNextActiveRaidDeadline(guildId))?.getTime(),
+      overdueAt.getTime(),
+    );
     assert.deepEqual(await endExpiredRaids(`${guildId}-other`), []);
     const ended = await endExpiredRaids(guildId);
     assert.equal(ended.length, 1);
     assert.equal(ended[0]?.id, due.id);
     assert.equal((await getRaid(guildId, due.id))?.status, "ended");
     assert.equal((await getRaid(guildId, future.id))?.status, "active");
+    assert.equal(
+      (await getNextActiveRaidDeadline(guildId))?.getTime(),
+      future.endsAt.getTime(),
+    );
     assert.deepEqual(await endExpiredRaids(guildId), []);
     const view = JSON.stringify(buildActiveRaidsMessage(ended));
     assert.match(view, /ENDED/);
@@ -128,7 +137,7 @@ test("raid submission command and legacy button deny unauthorized users before r
   assert.ok(replies.every((reply) => !("embeds" in reply)));
 });
 
-test("authorized moderation staff can review a raid privately through /raid submission", async () => {
+test("authorized moderation staff can review a raid privately through /raid submissions", async () => {
   await fixture(async (guildId) => {
     const raid = await createRaid(raidInput(guildId));
     await submitRaidProof({
@@ -143,7 +152,7 @@ test("authorized moderation staff can review a raid privately through /raid subm
       user: { id: "moderator" },
       memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
       options: {
-        getSubcommand: () => "submission",
+        getSubcommand: () => "submissions",
         getInteger: () => raid.id,
       },
       async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
