@@ -85,15 +85,6 @@ import {
   registerMarketplaceCommand,
   startMarketplaceMaintenance,
 } from "./marketplace-discord";
-import {
-  collectWalletPrefix,
-  createCollectWalletStore,
-  handleCollectWalletButton,
-  handleCollectWalletCommand,
-  handleCollectWalletModal,
-  registerCollectWalletCommand,
-  startCollectWalletMaintenance,
-} from "./collect-wallet";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -119,7 +110,9 @@ let stopMintAlerts: (() => Promise<void>) | undefined;
 let stopChatRewards: (() => Promise<void>) | undefined;
 let stopTesseraDailyMints: (() => Promise<void>) | undefined;
 let stopMarketplaceMaintenance: (() => void) | undefined;
-let stopCollectWalletMaintenance: (() => void) | undefined;
+let wakeAuctionMaintenance: () => void = () => {};
+let wakeRaidMaintenance: () => void = () => {};
+let wakeMarketplaceMaintenance: () => void = () => {};
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
 
@@ -231,48 +224,6 @@ async function registerOwnerBalanceCommands() {
       (command) => command.name === body.name,
     );
     if (existingCommand) {
-      if (body.name === "remove") {
-        const existingOptions = existingCommand.options ?? [];
-        if (existingOptions.some((option) => option.type !== 1)) {
-          logger.warn(
-            { guildId },
-            "Preserving the existing /remove command because it conflicts with the /remove balance alias.",
-          );
-          continue;
-        }
-        const balanceOption = (body.options as Array<{ name: string; type: number }> | undefined)
-          ?.find((option) => option.name === "balance");
-        if (!balanceOption) throw new Error("The /remove balance definition is missing.");
-        const collision = existingOptions.find((option) => option.name === "balance");
-        if (existingOptions.some((option) => option.name !== "balance")) {
-          logger.warn(
-            { guildId },
-            "Preserving unrelated /remove subcommands; the /remove balance alias was not added.",
-          );
-          continue;
-        }
-        if (collision && collision.type !== 1) {
-          throw new Error(
-            "The existing /remove balance option conflicts with the staff command.",
-          );
-        }
-        const options = collision
-          ? existingOptions.map((option) =>
-              option.name === "balance" ? balanceOption : option,
-            )
-          : [...existingOptions, balanceOption];
-        await rest.patch(
-          Routes.applicationGuildCommand(clientId, guildId, existingCommand.id),
-          {
-            body: {
-              options,
-              default_member_permissions: body.default_member_permissions,
-            } as never,
-          },
-        );
-        logger.info({ guildId }, "Registered the staff-only /remove balance command.");
-        continue;
-      }
       await rest.patch(
         Routes.applicationGuildCommand(
           clientId,
@@ -559,54 +510,6 @@ async function main() {
   client.on(Events.InteractionCreate, (interaction) => {
     if (
       interaction.isModalSubmit() &&
-      interaction.customId.startsWith(`${collectWalletPrefix}:form:`)
-    ) {
-      dispatchInteraction(interaction, () =>
-        handleCollectWalletModal(
-          interaction,
-          client,
-          guildId,
-          createCollectWalletStore(pool),
-          logger,
-        ),
-      );
-      return;
-    }
-
-    if (
-      interaction.isChatInputCommand() &&
-      interaction.commandName === "collect"
-    ) {
-      dispatchInteraction(interaction, () =>
-        handleCollectWalletCommand(
-          interaction,
-          client,
-          guildId,
-          createCollectWalletStore(pool),
-          logger,
-        ),
-      );
-      return;
-    }
-
-    if (
-      interaction.isButton() &&
-      interaction.customId.startsWith(`${collectWalletPrefix}:`)
-    ) {
-      dispatchInteraction(interaction, () =>
-        handleCollectWalletButton(
-          interaction,
-          client,
-          guildId,
-          createCollectWalletStore(pool),
-          logger,
-        ),
-      );
-      return;
-    }
-
-    if (
-      interaction.isModalSubmit() &&
       interaction.customId.startsWith("tessera-daily-edit:")
     ) {
       dispatchInteraction(interaction, () =>
@@ -640,8 +543,7 @@ async function main() {
       interaction.commandName === "marketplace"
     ) {
       dispatchInteraction(interaction, () =>
-        handleMarketplaceCommand(interaction, client, guildId, logger),
-      );
+        handleMarketplaceCommand(interaction, client, guildId, logger));
       return;
     }
 
@@ -649,9 +551,13 @@ async function main() {
       interaction.isButton() &&
       interaction.customId.startsWith(`${marketplaceButtonPrefix}:`)
     ) {
-      dispatchInteraction(interaction, () =>
-        handleMarketplaceButton(interaction, client, guildId, logger),
-      );
+      dispatchInteraction(interaction, async () => {
+        try {
+          await handleMarketplaceButton(interaction, client, guildId, logger);
+        } finally {
+          wakeMarketplaceMaintenance();
+        }
+      });
       return;
     }
 
@@ -659,9 +565,13 @@ async function main() {
       interaction.isModalSubmit() &&
       interaction.customId.startsWith(`${marketplaceButtonPrefix}:form:`)
     ) {
-      dispatchInteraction(interaction, () =>
-        handleMarketplaceModal(interaction, guildId),
-      );
+      dispatchInteraction(interaction, async () => {
+        try {
+          await handleMarketplaceModal(interaction, guildId);
+        } finally {
+          wakeMarketplaceMaintenance();
+        }
+      });
       return;
     }
 
@@ -669,9 +579,13 @@ async function main() {
       interaction.isChatInputCommand() &&
       interaction.commandName === "raid"
     ) {
-      dispatchInteraction(interaction, () =>
-        handleRaidCommand(interaction, guildId, logger),
-      );
+      dispatchInteraction(interaction, async () => {
+        try {
+          await handleRaidCommand(interaction, guildId, logger);
+        } finally {
+          wakeRaidMaintenance();
+        }
+      });
       return;
     }
 
@@ -751,9 +665,13 @@ async function main() {
       interaction.isChatInputCommand() &&
       interaction.commandName === "auction"
     ) {
-      dispatchInteraction(interaction, () =>
-        handleAuctionCommand(interaction, client, guildId, logger),
-      );
+      dispatchInteraction(interaction, async () => {
+        try {
+          await handleAuctionCommand(interaction, client, guildId, logger);
+        } finally {
+          wakeAuctionMaintenance();
+        }
+      });
       return;
     }
 
@@ -806,8 +724,7 @@ async function main() {
               ? (commandInteraction: ChatInputCommandInteraction) =>
                   handleEmbedTitleCommand(commandInteraction, guildId)
               : interaction.commandName === "addbalance" ||
-                  interaction.commandName === "removebalance" ||
-                  interaction.commandName === "remove"
+                  interaction.commandName === "removebalance"
                 ? (commandInteraction: ChatInputCommandInteraction) =>
                     handleOwnerBalanceCommand(commandInteraction, guildId, { logger })
               : undefined;
@@ -888,15 +805,6 @@ async function main() {
       "Could not register /marketplace; other command definitions were preserved.",
     );
   }
-  try {
-    await registerCollectWalletCommand(token, clientId, guildId);
-    logger.info({ guildId }, "Registered the /collect wallet command.");
-  } catch (error) {
-    logger.error(
-      { err: error, guildId },
-      "Could not safely register /collect wallet; other commands were preserved.",
-    );
-  }
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
   try {
@@ -939,15 +847,15 @@ async function main() {
       "BOT_OWNER_ID is missing or invalid; production startup and preflight require a valid configured owner ID.",
     );
   }
-  stopAuctionMaintenance = startAuctionMaintenance(client, guildId, logger);
-  stopRaidMaintenance = startRaidMaintenance(client, guildId, logger);
-  stopMarketplaceMaintenance = startMarketplaceMaintenance(client, guildId, logger);
-  stopCollectWalletMaintenance = startCollectWalletMaintenance(
-    client,
-    createCollectWalletStore(pool),
-    guildId,
-    logger,
-  );
+  const auctionMaintenance = startAuctionMaintenance(client, guildId, logger);
+  stopAuctionMaintenance = auctionMaintenance.stop;
+  wakeAuctionMaintenance = auctionMaintenance.wake;
+  const raidMaintenance = startRaidMaintenance(client, guildId, logger);
+  stopRaidMaintenance = raidMaintenance.stop;
+  wakeRaidMaintenance = raidMaintenance.wake;
+  const marketplaceMaintenance = startMarketplaceMaintenance(client, guildId, logger);
+  stopMarketplaceMaintenance = marketplaceMaintenance.stop;
+  wakeMarketplaceMaintenance = marketplaceMaintenance.wake;
   // Optional provider failures must not take balances, auctions, or raids offline.
   try {
     stopMintAlerts = await startMintAlerts(client, pool, guildId, logger);
@@ -966,7 +874,6 @@ function shutdown(signal: string): Promise<void> {
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
     stopMarketplaceMaintenance?.();
-    stopCollectWalletMaintenance?.();
     await stopMintAlerts?.();
     await stopTesseraDailyMints?.();
     await client.destroy();

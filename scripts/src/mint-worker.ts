@@ -10,6 +10,7 @@ import { requireQualityPass } from "./mint-quality";
 import { GoPlusNftRiskSource, QualityMintProvider } from "./mint-quality-provider";
 import { MintQualityStore } from "./mint-quality-store";
 import { MintAlertIntelligence } from "./mint-intelligence";
+import type { MintCursor } from "./mint-store";
 
 interface Provider {
   events(after: number, before: number, next?: string, signal?: AbortSignal):
@@ -20,6 +21,9 @@ export class MintPoller {
   private running?: Promise<void>;
   private abort = new AbortController();
   private rejected = new Map<string, number>();
+  private initialized = false;
+  private cursorState?: MintCursor;
+  private cooldownUntilMs?: number;
   constructor(private readonly provider: Provider, private readonly store: MintStore,
     private readonly send: (alert: MintAlert) => Promise<string>,
     private readonly logger: Pick<Logger, "error" | "warn">,
@@ -32,16 +36,35 @@ export class MintPoller {
   }
   async stop() { this.abort.abort(); await this.running?.catch(() => {}); }
   private async poll() {
-    // Do not consume events while cooling down. On resumption stale events are
-    // skipped and only fresh, re-enriched candidates can trigger a new ping.
-    if (!await this.store.ready()) return;
-    let cursor = await this.store.cursor(this.now());
+    const now = this.now();
+    if (!this.initialized) {
+      // Load durable state once per process. A cooldown timestamp lets the
+      // minute-level provider poll skip database reads until alerts can resume.
+      this.cooldownUntilMs = await this.store.cooldownUntil?.();
+      this.cursorState = await this.store.cursor(now);
+      // The worker intentionally ignores events older than 15 minutes. Bound
+      // restart catch-up to that same freshness window rather than replaying a
+      // large stale backlog after a long outage.
+      if (!this.cursorState.before && this.cursorState.after < now - 17 * 60) {
+        this.cursorState = { after: Math.max(0, now - 17 * 60) };
+        await this.store.save(this.cursorState);
+      }
+      this.initialized = true;
+    }
+    if (
+      this.cooldownUntilMs !== undefined &&
+      this.cooldownUntilMs > now * 1000
+    ) return;
+    // Compatibility for test/custom stores that do not expose the durable
+    // cooldown timestamp. Production PostgresMintStore uses the cached timestamp.
+    if (!this.store.cooldownUntil && !await this.store.ready()) return;
+    let cursor = this.cursorState ?? await this.store.cursor(now);
     // Fixed upper bound and durable page cursor: bounded work without skipping
     // unprocessed pages. Overlap accommodates delayed indexing at boundaries.
     if (!cursor.before) {
-      cursor = { after: cursor.after, before: this.now() - 30 };
+      cursor = { after: cursor.after, before: now - 30 };
       if (cursor.before! <= cursor.after) return;
-      await this.store.save(cursor);
+      this.cursorState = cursor;
     }
     for (let page = 0; page < 5 && !this.abort.signal.aborted; page++) {
       const result = await this.provider.events(Math.max(0, cursor.after - 120),
@@ -70,14 +93,20 @@ export class MintPoller {
         await this.checkDestination();
         if (this.abort.signal.aborted) return;
         if (alert.timestamp < this.now() - 15 * 60) continue;
-        if (!await this.store.claim(alert)) continue;
+        if (!await this.store.claim(alert)) {
+          this.cooldownUntilMs = await this.store.cooldownUntil?.();
+          return;
+        }
+        this.cooldownUntilMs = await this.store.cooldownUntil?.();
         try {
           const messageId = await this.send(alert);
           await this.store.sent(alert, messageId);
+          this.cooldownUntilMs = await this.store.cooldownUntil?.() ?? this.cooldownUntilMs;
         } catch {
           // Discord send + SQL cannot be one transaction. Never re-ping after
           // ambiguous delivery or a crash: retained claims need manual review.
           await this.store.uncertain(alert);
+          this.cooldownUntilMs = await this.store.cooldownUntil?.() ?? this.cooldownUntilMs;
           this.logger.error({ chain: alert.chain, collection: alert.slug },
             "Mint alert delivery uncertain; automatic resend suppressed. Check channel before manual recovery.");
         }
@@ -89,11 +118,14 @@ export class MintPoller {
         if (expiry <= this.now()) this.rejected.delete(key);
       }
       if (!result.next) {
-        await this.store.save({ after: cursor.before! });
+        const completed = { after: cursor.before! };
+        this.cursorState = completed;
+        if (cursor.next) await this.store.save(completed);
         return;
       }
       if (result.next === cursor.next) throw new Error("OpenSea repeated its page cursor.");
       cursor = { ...cursor, next: result.next };
+      this.cursorState = cursor;
       await this.store.save(cursor);
     }
   }

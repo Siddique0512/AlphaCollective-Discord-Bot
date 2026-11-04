@@ -59,6 +59,7 @@ export async function dispatchAuctionAnnouncements(guildId: string, deps: {
   image?(savedUrl: string | null): Promise<string | undefined>;
   report(auctionId: number, uncertain: boolean): void;
 }) {
+  let retryNeeded = false;
   for (const row of await deps.outbox.pending(guildId)) {
     let claimed = false;
     try {
@@ -86,7 +87,9 @@ export async function dispatchAuctionAnnouncements(guildId: string, deps: {
       await deps.outbox.delivered(row, message.id, row.nextPage === pages.length - 1);
     } catch {
       if (claimed) await deps.outbox.uncertain(row).catch(() => undefined);
+      else retryNeeded = true;
       deps.report(row.auctionId, claimed);
     }
   }
+  return retryNeeded;
 }

@@ -11,6 +11,7 @@ export type CommandDefinition = {
 };
 const auctionRemoved = new Set(["list", "result", "results"]);
 const qualityRemoved = new Set(["configure", "review", "settings"]);
+const raidRemoved = new Set(["entries", "submission", "submition"]);
 
 /** undefined: unchanged; null: delete only this command; array: patch only options. */
 export function retiredCommandPatch(command: CommandDefinition): CommandOption[] | null | undefined {
@@ -20,8 +21,11 @@ export function retiredCommandPatch(command: CommandDefinition): CommandOption[]
   if (command.name === "auction") {
     after = before.filter(option => !auctionRemoved.has(option.name));
   } else if (command.name === "raid") {
-    after = before.filter(option =>
-      option.name !== "entries" && option.name !== "submition");
+    after = before.filter(option => !raidRemoved.has(option.name));
+  } else if (command.name === "collect") {
+    after = before.filter(option => option.name !== "wallet");
+  } else if (command.name === "remove") {
+    after = before.filter(option => option.name !== "balance");
   } else if (command.name === "mintquality") {
     after = before.filter(option => !qualityRemoved.has(option.name));
   } else if (command.name === "mint") {
@@ -37,6 +41,9 @@ export function retiredCommandPatch(command: CommandDefinition): CommandOption[]
     return before.length === after.length ? undefined : after;
   }
   if (command.name === "raid") {
+    return before.length === after.length ? undefined : after.length ? after : null;
+  }
+  if (command.name === "collect" || command.name === "remove") {
     return before.length === after.length ? undefined : after.length ? after : null;
   }
   return after.length ? after : null;
@@ -130,7 +137,10 @@ export async function syncRetiredCommands(rest: CommandRest, applicationId: stri
     const preserved = commandPaths(before).filter(path =>
       !/^auction (?:list|result|results)$/.test(path) &&
       path !== "raid entries" &&
+      path !== "raid submission" &&
       path !== "raid submition" &&
+      path !== "collect wallet" &&
+      path !== "remove balance" &&
       !/^mintquality(?: (?:configure|review|settings))?$/.test(path) &&
       !/^mint quality (?:configure|review|settings)$/.test(path));
     if (apply && preserved.some(path => !paths.includes(path))) {

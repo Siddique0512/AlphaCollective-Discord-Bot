@@ -22,6 +22,7 @@ import {
   getAuction,
   getAuctionBids,
   getOpenAuctionsDue,
+  getNextOpenAuctionDeadline,
   getTreasuryBalance,
   getTreasuryHistory,
   placeAuctionBid,
@@ -30,6 +31,7 @@ import {
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
 import { buildBidModal, buildPrivateSubmitWalletButton } from "./auction-bid-form";
+import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
   formatPrivateWinnerWalletLine,
   handleWinnerWalletButton,
@@ -672,17 +674,22 @@ export function startAuctionMaintenance(
   guildId: string,
   logger: Logger,
 ) {
-  let isRunning = false;
-  const checkExpiredAuctions = async () => {
-    if (isRunning) return;
-    isRunning = true;
-    try {
+  return startDeadlineMaintenance({
+    async runDue() {
+      let retryNeeded = false;
       const dueAuctions = await getOpenAuctionsDue(guildId);
       for (const due of dueAuctions) {
         try {
           const result = await settleAuction(guildId, due.auctionId);
           if (result.settled) {
-            await updateAuctionMessage(client, guildId, due.auctionId);
+            try {
+              await updateAuctionMessage(client, guildId, due.auctionId);
+            } catch (error) {
+              logger.warn(
+                { err: error, guildId, auctionId: due.auctionId },
+                "Auction settled but its public message could not be refreshed.",
+              );
+            }
             logger.info(
               {
                 guildId,
@@ -693,13 +700,14 @@ export function startAuctionMaintenance(
             );
           }
         } catch (error) {
+          retryNeeded = true;
           logger.error(
             { err: error, guildId, auctionId: due.auctionId },
             "Could not automatically settle an expired Alpha$ auction.",
           );
         }
       }
-      await dispatchAuctionAnnouncements(guildId, {
+      const announcementRetry = await dispatchAuctionAnnouncements(guildId, {
         outbox: new PostgresAuctionOutbox(),
         auction: id => getAuction(guildId, id),
         bids: getAuctionBids,
@@ -710,25 +718,32 @@ export function startAuctionMaintenance(
           }
           const me = channel.guild.members.me ?? await channel.guild.members.fetchMe();
           if (!channel.permissionsFor(me)?.has([
-            PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
-          ])) throw new AuctionError("Missing winner channel permissions.");
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+          ])) {
+            throw new AuctionError("Missing winner channel permissions.");
+          }
           return channel;
         },
         report(auctionId, uncertain) {
-          logger.warn({ auctionId, uncertain },
-            uncertain ? "Winner announcement needs manual delivery review; automatic retry blocked."
-              : "Winner announcement pending: check channel access and configuration.");
+          logger.warn(
+            { auctionId, uncertain },
+            uncertain
+              ? "Winner announcement needs manual delivery review; automatic retry blocked."
+              : "Winner announcement pending: check channel access and configuration.",
+          );
         },
       });
-    } catch (error) {
-      logger.error({ err: error, guildId }, "Auction expiry check failed.");
-    } finally {
-      isRunning = false;
-    }
-  };
-
-  void checkExpiredAuctions();
-  const timer = setInterval(() => void checkExpiredAuctions(), 15_000);
-  timer.unref();
-  return () => clearInterval(timer);
+      return retryNeeded || announcementRetry ? 60_000 : undefined;
+    },
+    nextDeadline: () => getNextOpenAuctionDeadline(guildId),
+    onError(error) {
+      logger.error(
+        { err: error, guildId },
+        "Auction expiry maintenance failed; retry scheduled.",
+      );
+    },
+    retryAfterMs: 60_000,
+  });
 }

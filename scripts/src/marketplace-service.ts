@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  asc,
   and,
   desc,
   eq,
@@ -310,6 +311,25 @@ export async function expireMarketplaceCheckouts(
     .where(where)
     .returning({ id: alphaMarketplaceCheckoutsTable.id });
   return expired.length;
+}
+
+export async function getNextMarketplaceCheckoutDeadline(
+  database: MarketplaceDatabase = db,
+  guildId?: string,
+) {
+  const where = guildId
+    ? and(
+        eq(alphaMarketplaceCheckoutsTable.guildId, guildId),
+        eq(alphaMarketplaceCheckoutsTable.status, "pending"),
+      )
+    : eq(alphaMarketplaceCheckoutsTable.status, "pending");
+  const [checkout] = await database
+    .select({ expiresAt: alphaMarketplaceCheckoutsTable.expiresAt })
+    .from(alphaMarketplaceCheckoutsTable)
+    .where(where)
+    .orderBy(asc(alphaMarketplaceCheckoutsTable.expiresAt))
+    .limit(1);
+  return checkout?.expiresAt;
 }
 
 export async function confirmMarketplaceCheckout(input: {

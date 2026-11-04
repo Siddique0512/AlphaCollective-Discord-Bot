@@ -46,6 +46,7 @@ export interface MintStore {
   cursor(now: number): Promise<MintCursor>;
   save(cursor: MintCursor): Promise<void>;
   ready(): Promise<boolean>;
+  cooldownUntil?(): Promise<number | undefined>;
   exists(chain: string, contract: string): Promise<boolean>;
   claim(alert: MintAlert): Promise<boolean>;
   sent(alert: MintAlert, messageId: string): Promise<void>;
@@ -108,6 +109,17 @@ export class PostgresMintStore implements MintStore {
     const result = await this.sql.query(`SELECT 1 FROM alpha_mint_send_cooldown
       WHERE guild_id=$1 AND next_alert_at <= now()`, [this.guildId]);
     return result.rows.length === 1;
+  }
+  async cooldownUntil() {
+    await this.ensureCooldown();
+    const result = await this.sql.query(
+      `SELECT next_alert_at FROM alpha_mint_send_cooldown WHERE guild_id=$1`,
+      [this.guildId],
+    );
+    const value = result.rows[0]?.next_alert_at;
+    if (!value) return undefined;
+    const timestamp = value instanceof Date ? value.getTime() : Date.parse(String(value));
+    return Number.isFinite(timestamp) ? timestamp : undefined;
   }
   async claim(alert: MintAlert) {
     await this.ensureCooldown();

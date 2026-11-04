@@ -301,6 +301,19 @@ export async function endExpiredRaids(guildId: string, now = new Date()) {
   return ended;
 }
 
+export async function getNextActiveRaidDeadline(guildId: string) {
+  const [raid] = await db
+    .select({ endsAt: alphaRaidsTable.endsAt })
+    .from(alphaRaidsTable)
+    .where(and(
+      eq(alphaRaidsTable.guildId, guildId),
+      eq(alphaRaidsTable.status, "active"),
+    ))
+    .orderBy(asc(alphaRaidsTable.endsAt))
+    .limit(1);
+  return raid?.endsAt;
+}
+
 export async function submitRaidProof(input: {
   guildId: string;
   raidId: number;

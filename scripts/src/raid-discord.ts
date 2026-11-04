@@ -28,12 +28,14 @@ import {
   editRaid,
   endRaid,
   getRaid,
+  getNextActiveRaidDeadline,
   listRaidEntries,
   RaidError,
   rejectRaidSubmission,
   setRaidPublishedMessage,
   submitRaidProof,
 } from "./raid-service";
+import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
   buildActiveRaidsMessage,
   buildProofPrompt,
@@ -95,26 +97,20 @@ export function startRaidMaintenance(
   guildId: string,
   logger: Logger,
 ) {
-  let running = false;
-  const checkExpired = async () => {
-    if (running) return;
-    running = true;
-    try {
+  return startDeadlineMaintenance({
+    async runDue() {
       const expired = await endExpiredRaids(guildId);
       for (const raid of expired) {
         await refreshRaidAnnouncement(client, guildId, raid.id, logger);
         logger.info({ guildId, raidId: raid.id }, "Closed an expired raid.");
       }
-    } catch (error) {
-      logger.error({ err: error, guildId }, "Raid expiry check failed.");
-    } finally {
-      running = false;
-    }
-  };
-  void checkExpired();
-  const timer = setInterval(() => void checkExpired(), 30_000);
-  timer.unref();
-  return () => clearInterval(timer);
+    },
+    nextDeadline: () => getNextActiveRaidDeadline(guildId),
+    onError(error) {
+      logger.error({ err: error, guildId }, "Raid expiry maintenance failed; retry scheduled.");
+    },
+    retryAfterMs: 60_000,
+  });
 }
 
 export async function validateAssignableRaidRole(
@@ -255,11 +251,17 @@ export async function handleRaidCommand(
     "create",
     "edit",
     "end",
-    "submission",
     "submissions",
   ]);
+  if (subcommand === "submission" || subcommand === "entries" || subcommand === "submition") {
+    await interaction.reply({
+      content: "That raid command is retired. Use /raid submissions to review entries.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
   if (
-    (subcommand === "submission" || subcommand === "submissions") &&
+    subcommand === "submissions" &&
     !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
@@ -278,21 +280,6 @@ export async function handleRaidCommand(
     });
     return;
   }
-  if (subcommand === "entries") {
-    await interaction.reply({
-      content: "Use /raid submission to privately review raid submissions.",
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-  if (subcommand === "submition") {
-    await interaction.reply({
-      content: "That command was renamed. Use /raid submission instead.",
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
   try {
     if (subcommand === "create") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -403,7 +390,7 @@ export async function handleRaidCommand(
       return;
     }
 
-    if (subcommand === "submission" || subcommand === "submissions") {
+    if (subcommand === "submissions") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raidId = interaction.options.getInteger("raid_id", true);
       const raid = await getRaid(guildId, raidId);

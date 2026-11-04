@@ -769,3 +769,19 @@ export async function getOpenAuctionsDue(
     .orderBy(asc(alphaAuctionsTable.endsAt))
     .limit(50);
 }
+
+export async function getNextOpenAuctionDeadline(
+  guildId: string,
+  database: Pick<typeof db, "select"> = db,
+) {
+  const [auction] = await database
+    .select({ endsAt: alphaAuctionsTable.endsAt })
+    .from(alphaAuctionsTable)
+    .where(and(
+      eq(alphaAuctionsTable.guildId, guildId),
+      eq(alphaAuctionsTable.status, "active"),
+    ))
+    .orderBy(asc(alphaAuctionsTable.endsAt))
+    .limit(1);
+  return auction?.endsAt;
+}

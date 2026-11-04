@@ -25,6 +25,7 @@ import {
   createMarketplaceItem,
   disableMarketplaceItem,
   expireMarketplaceCheckouts,
+  getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
   getMarketplaceCheckoutItem,
   getMarketplaceSettings,
@@ -40,6 +41,7 @@ import {
   MarketplaceError,
   type CreateMarketplaceItemInput,
 } from "./marketplace-service";
+import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
   buildConfirmPurchaseRows,
   buildMarketplaceConfirmationEmbed,
@@ -90,31 +92,38 @@ export function startMarketplaceMaintenance(
   guildId: string,
   logger: MarketplaceLogger,
 ) {
-  let stopped = false;
   let unavailableLogged = false;
-  const cleanExpiredCheckouts = async () => {
-    if (stopped) return;
-    try {
-      await expireMarketplaceCheckouts();
-      unavailableLogged = false;
-    } catch (error) {
+  void refreshMarketplaceListingsOnStartup(client, guildId, logger);
+  return startDeadlineMaintenance({
+    async runDue() {
+      try {
+        await expireMarketplaceCheckouts(new Date(), undefined, guildId);
+        unavailableLogged = false;
+      } catch (error) {
+        if (!unavailableLogged) {
+          logger.warn(
+            { err: error },
+            "Marketplace checkout cleanup is waiting for the database schema.",
+          );
+          unavailableLogged = true;
+        }
+        return 60 * 60 * 1000;
+      }
+    },
+    nextDeadline: () => unavailableLogged
+      ? Promise.resolve(undefined)
+      : getNextMarketplaceCheckoutDeadline(undefined, guildId),
+    onError(error) {
       if (!unavailableLogged) {
         logger.warn(
           { err: error },
-          "Marketplace checkout cleanup is waiting for the additive database schema.",
+          "Marketplace checkout maintenance failed; retry scheduled.",
         );
         unavailableLogged = true;
       }
-    }
-  };
-  void refreshMarketplaceListingsOnStartup(client, guildId, logger);
-  void cleanExpiredCheckouts();
-  const timer = setInterval(() => void cleanExpiredCheckouts(), 5 * 60 * 1000);
-  timer.unref();
-  return () => {
-    stopped = true;
-    clearInterval(timer);
-  };
+    },
+    retryAfterMs: 60 * 60 * 1000,
+  });
 }
 
 export async function refreshMarketplaceListingsOnStartup(
