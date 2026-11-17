@@ -6,9 +6,11 @@ import { marketplaceCommand } from "./marketplace-command";
 import {
   canMarketplaceBotAssignRole,
   handleMarketplaceBuyersButton,
+  handleMarketplaceWalletsPageButton,
   handleMarketplaceWalletsButton,
   hasMarketplaceStaffPermission,
   marketplaceSetupErrorMessage,
+  processMarketplaceRoleRetryBatch,
   refreshMarketplaceListingsOnStartup,
   updateMarketplaceListingMessage,
 } from "./marketplace-discord";
@@ -211,6 +213,55 @@ test("marketplace header has no global buyer history and listings keep sold-out 
   }).toJSON().description ?? "", /Sold Out/);
 });
 
+test("failed marketplace role rewards retry after a bounded backoff without repeat calls", async () => {
+  const purchase = { id: 91 } as Parameters<typeof processMarketplaceRoleRetryBatch>[1][number];
+  const retryAt = new Map<string, number>();
+  let attempts = 0;
+  const assign = async () => {
+    attempts++;
+    return false;
+  };
+
+  assert.deepEqual(
+    await processMarketplaceRoleRetryBatch(
+      "guild-1",
+      [purchase],
+      1_000,
+      retryAt,
+      assign,
+    ),
+    { attempted: 1, failed: 1 },
+  );
+  assert.equal(retryAt.get("guild-1:91"), 901_000);
+  assert.deepEqual(
+    await processMarketplaceRoleRetryBatch(
+      "guild-1",
+      [purchase],
+      900_999,
+      retryAt,
+      assign,
+    ),
+    { attempted: 0, failed: 0 },
+  );
+  assert.equal(attempts, 1);
+
+  assert.deepEqual(
+    await processMarketplaceRoleRetryBatch(
+      "guild-1",
+      [purchase],
+      901_000,
+      retryAt,
+      async () => {
+        attempts++;
+        return true;
+      },
+    ),
+    { attempted: 1, failed: 0 },
+  );
+  assert.equal(attempts, 2);
+  assert.equal(retryAt.has("guild-1:91"), false);
+});
+
 test("startup refresh updates existing listing buttons and removes old global buyer text", async () => {
   const item = {
     id: 4,
@@ -355,6 +406,8 @@ test("Wallets button privately queries only the selected item and does not expos
   let queriedGuild = "";
   let queriedItem = 0;
   const interaction = {
+    guildId: "guild-1",
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
     deferReply: async (payload: unknown) => { deferCalls.push(payload); },
     editReply: async (payload: unknown) => { replyCalls.push(payload); },
   } as unknown as Parameters<typeof handleMarketplaceWalletsButton>[0];
@@ -391,6 +444,65 @@ test("Wallets button privately queries only the selected item and does not expos
     /Thebeaksart — Buyer Wallets\n\n<@123456789012345678> • "\`0x0000000000000000000000000000000000000009\`"/,
   );
   assert.deepEqual((replyCalls[0] as { allowedMentions: { parse: string[] } }).allowedMentions.parse, []);
+});
+
+test("Wallets button denies nonstaff before reading wallet records", async () => {
+  const replies: unknown[] = [];
+  let databaseReads = 0;
+  const interaction = {
+    guildId: "guild-1",
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel),
+    deferReply: async (payload: unknown) => { replies.push(payload); },
+    editReply: async (payload: unknown) => { replies.push(payload); },
+  } as unknown as Parameters<typeof handleMarketplaceWalletsButton>[0];
+
+  await handleMarketplaceWalletsButton(
+    interaction,
+    "guild-1",
+    9,
+    { warn() {} } as unknown as Parameters<typeof handleMarketplaceWalletsButton>[3],
+    {
+      getItem: async () => { databaseReads++; throw new Error("must not read"); },
+      listWallets: async () => { databaseReads++; throw new Error("must not read"); },
+    },
+  );
+
+  assert.equal(databaseReads, 0);
+  assert.deepEqual(replies[0], { flags: MessageFlags.Ephemeral });
+  assert.match(JSON.stringify(replies[1]), /Only authorized Marketplace staff/i);
+  assert.doesNotMatch(JSON.stringify(replies), /must not read/);
+});
+
+test("Wallets pagination rechecks staff and server permissions before database reads", async () => {
+  let databaseReads = 0;
+  let deferred = false;
+  const replies: unknown[] = [];
+  const interaction = {
+    guildId: "guild-1",
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel),
+    reply: async (payload: unknown) => { replies.push(payload); },
+    deferUpdate: async () => { deferred = true; },
+    editReply: async (payload: unknown) => { replies.push(payload); },
+  } as unknown as Parameters<typeof handleMarketplaceWalletsPageButton>[0];
+
+  await handleMarketplaceWalletsPageButton(
+    interaction,
+    "guild-1",
+    9,
+    2,
+    { warn() {} } as unknown as Parameters<typeof handleMarketplaceWalletsPageButton>[4],
+    {
+      getItem: async () => { databaseReads++; throw new Error("must not read"); },
+      listWallets: async () => { databaseReads++; throw new Error("must not read"); },
+    },
+  );
+
+  assert.equal(databaseReads, 0);
+  assert.equal(deferred, false);
+  assert.deepEqual(replies[0], {
+    content: "Only authorized Marketplace staff can view buyer wallets.",
+    flags: MessageFlags.Ephemeral,
+  });
 });
 
 test("chain mapping and private purchase form ask only for wallet and quantity, no CAPTCHA", () => {

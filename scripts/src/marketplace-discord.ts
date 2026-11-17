@@ -33,6 +33,7 @@ import {
   listMarketplaceItemBuyers,
   listMarketplaceItemsForRefresh,
   listMarketplaceItemWallets,
+  listMarketplaceRoleRetries,
   marketplaceCheckoutCost,
   saveMarketplaceSettings,
   setMarketplaceRoleStatus,
@@ -95,6 +96,10 @@ export function startMarketplaceMaintenance(
   logger: MarketplaceLogger,
 ) {
   let unavailableLogged = false;
+  let roleRetryUnavailableLogged = false;
+  let roleRetryOffset = 0;
+  let roleRetryFailureLogged = false;
+  const roleRetryAt = new Map<string, number>();
   void refreshMarketplaceListingsOnStartup(client, guildId, logger);
   return startDeadlineMaintenance({
     async runDue() {
@@ -110,6 +115,47 @@ export function startMarketplaceMaintenance(
           unavailableLogged = true;
         }
         return marketplaceMaintenanceIntervalMs;
+      }
+      try {
+        const retries = await listMarketplaceRoleRetries(guildId, {
+          limit: 25,
+          offset: roleRetryOffset,
+        });
+        roleRetryOffset = retries.length < 25 ? 0 : roleRetryOffset + retries.length;
+        roleRetryUnavailableLogged = false;
+        const result = await processMarketplaceRoleRetryBatch(
+          guildId,
+          retries,
+          Date.now(),
+          roleRetryAt,
+          (purchase) => assignMarketplaceRole(
+            client,
+            guildId,
+            purchase,
+            logger,
+            false,
+          ),
+        );
+        if (result.failed > 0 && !roleRetryFailureLogged) {
+          logger.warn(
+            { guildId, failedCount: result.failed },
+            "Marketplace role assignments remain pending; automatic retries are scheduled.",
+          );
+          roleRetryFailureLogged = true;
+        } else if (
+          (result.attempted > 0 && result.failed === 0) ||
+          retries.length === 0
+        ) {
+          roleRetryFailureLogged = false;
+        }
+      } catch (error) {
+        if (!roleRetryUnavailableLogged) {
+          logger.warn(
+            { err: error, guildId },
+            "Marketplace role recovery is waiting for purchase storage.",
+          );
+          roleRetryUnavailableLogged = true;
+        }
       }
       return undefined;
     },
@@ -128,6 +174,33 @@ export function startMarketplaceMaintenance(
     retryAfterMs: marketplaceMaintenanceIntervalMs,
     pollEveryMs: marketplaceMaintenanceIntervalMs,
   });
+}
+
+export async function processMarketplaceRoleRetryBatch(
+  guildId: string,
+  purchases: readonly AlphaMarketplacePurchase[],
+  now: number,
+  retryAt: Map<string, number>,
+  assign: (purchase: AlphaMarketplacePurchase) => Promise<boolean>,
+) {
+  let attempted = 0;
+  let failed = 0;
+  for (const purchase of purchases) {
+    const key = `${guildId}:${purchase.id}`;
+    if ((retryAt.get(key) ?? 0) > now) continue;
+    retryAt.delete(key);
+    attempted++;
+    let assigned = false;
+    try {
+      assigned = await assign(purchase);
+    } catch {
+      assigned = false;
+    }
+    if (assigned) continue;
+    retryAt.set(key, now + 15 * 60 * 1000);
+    failed++;
+  }
+  return { attempted, failed };
 }
 
 export async function refreshMarketplaceListingsOnStartup(
@@ -411,7 +484,10 @@ export async function handleMarketplaceBuyersButton(
 }
 
 export async function handleMarketplaceWalletsButton(
-  interaction: Pick<ButtonInteraction, "deferReply" | "editReply">,
+  interaction: Pick<
+    ButtonInteraction,
+    "deferReply" | "editReply" | "memberPermissions" | "guildId"
+  >,
   guildId: string,
   itemId: number,
   logger: MarketplaceLogger,
@@ -430,6 +506,20 @@ export async function handleMarketplaceWalletsButton(
   },
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (interaction.guildId !== guildId) {
+    await interaction.editReply({
+      content: "Marketplace wallets are only available in the configured server.",
+      components: [],
+    });
+    return;
+  }
+  if (!hasMarketplaceStaffPermission(interaction.memberPermissions)) {
+    await interaction.editReply({
+      content: "Only authorized Marketplace staff can view buyer wallets.",
+      components: [],
+    });
+    return;
+  }
   try {
     const item = await dependencies.getItem(guildId, itemId);
     if (!item) {
@@ -464,7 +554,10 @@ export async function handleMarketplaceWalletsButton(
 }
 
 export async function handleMarketplaceWalletsPageButton(
-  interaction: Pick<ButtonInteraction, "deferUpdate" | "editReply">,
+  interaction: Pick<
+    ButtonInteraction,
+    "reply" | "deferUpdate" | "editReply" | "memberPermissions" | "guildId"
+  >,
   guildId: string,
   itemId: number,
   page: number,
@@ -483,6 +576,20 @@ export async function handleMarketplaceWalletsPageButton(
     listWallets: listMarketplaceItemWallets,
   },
 ) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "Marketplace wallets are only available in the configured server.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (!hasMarketplaceStaffPermission(interaction.memberPermissions)) {
+    await interaction.reply({
+      content: "Only authorized Marketplace staff can view buyer wallets.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
   await interaction.deferUpdate();
   try {
     const item = await dependencies.getItem(guildId, itemId);
@@ -812,6 +919,7 @@ async function assignMarketplaceRole(
   guildId: string,
   purchase: AlphaMarketplacePurchase,
   logger: MarketplaceLogger,
+  reportFailure = true,
 ) {
   if (!purchase.awardRoleId) return true;
   if (purchase.roleStatus === "assigned" || purchase.roleStatus === "not_required") {
@@ -828,16 +936,20 @@ async function assignMarketplaceRole(
     await setMarketplaceRoleStatus(guildId, purchase.id, "assigned");
     return true;
   } catch (error) {
-    await setMarketplaceRoleStatus(guildId, purchase.id, "failed").catch((statusError: unknown) => {
-      logger.error(
-        { err: statusError, guildId, purchaseId: purchase.id },
-        "Could not record a failed marketplace role assignment.",
+    if (purchase.roleStatus !== "failed") {
+      await setMarketplaceRoleStatus(guildId, purchase.id, "failed").catch((statusError: unknown) => {
+        logger.error(
+          { err: statusError, guildId, purchaseId: purchase.id },
+          "Could not record a failed marketplace role assignment.",
+        );
+      });
+    }
+    if (reportFailure) {
+      logger.warn(
+        { err: error, guildId, purchaseId: purchase.id, userId: purchase.userId },
+        "Marketplace purchase role assignment failed; automatic recovery will retry.",
       );
-    });
-    logger.warn(
-      { err: error, guildId, purchaseId: purchase.id, userId: purchase.userId },
-      "Marketplace purchase role assignment failed; staff can retry it.",
-    );
+    }
     return false;
   }
 }

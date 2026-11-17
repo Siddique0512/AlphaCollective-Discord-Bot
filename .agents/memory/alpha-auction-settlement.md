@@ -10,10 +10,10 @@ Auction bids reserve the full bid while active. Losing, cancelled, and withdrawn
 **How to apply:** Keep settlement atomic and idempotent. Do not refund winning bids or credit auction creators; only winning bids create Treasury and burn transactions.
 
 Announce settled winners automatically, never require a manual results command.
-Close empty auctions without a winner announcement. Include top valid bids and
-collect receiving wallets on the bidding amount page, not after winning. The owner
-explicitly removed the auction list/result(s) slash menus; retain staff results
-only through the permission-checked internal interface.
+Close empty auctions without a winner announcement. The owner explicitly removed
+the auction list/result(s) slash menus; retain staff results only through the
+permission-checked internal interface. Wallet collection is post-settlement and
+private; see [Auction wallet protection](auction-wallet-protection.md).
 
 **Why:** The user requested automatic auction completion instead of manual
 announcement commands, while preserving the existing economy.

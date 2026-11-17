@@ -39,6 +39,7 @@ import {
   buildUserBalanceEmbed,
   getConfiguredBotOwnerId,
   handleOwnerBalanceCommand,
+  isBalanceAdjustmentCommand,
   mergeRemoveBalanceOptions,
   ownerBalanceCommands,
 } from "./owner-balance-commands";
@@ -92,6 +93,7 @@ import {
   handleCollectWalletButton,
   handleCollectWalletCommand,
   handleCollectWalletModal,
+  isCollectWalletSubcommand,
   registerCollectWalletCommand,
   startCollectWalletMaintenance,
 } from "./collect-wallet";
@@ -556,7 +558,8 @@ async function main() {
 
     if (
       interaction.isChatInputCommand() &&
-      interaction.commandName === "collect"
+      interaction.commandName === "collect" &&
+      isCollectWalletSubcommand(interaction.options.getSubcommand(false))
     ) {
       dispatchInteraction(interaction, async () => {
         try {
@@ -805,9 +808,10 @@ async function main() {
             : interaction.commandName === "embedtitle"
               ? (commandInteraction: ChatInputCommandInteraction) =>
                   handleEmbedTitleCommand(commandInteraction, guildId)
-              : interaction.commandName === "addbalance" ||
-                  interaction.commandName === "removebalance" ||
-                  interaction.commandName === "remove"
+              : isBalanceAdjustmentCommand(
+                    interaction.commandName,
+                    interaction.options.getSubcommand(false),
+                  )
                 ? (commandInteraction: ChatInputCommandInteraction) =>
                     handleOwnerBalanceCommand(commandInteraction, guildId, { logger })
               : undefined;

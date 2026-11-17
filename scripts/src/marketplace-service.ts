@@ -6,7 +6,10 @@ import {
   eq,
   gte,
   inArray,
+  isNotNull,
   lte,
+  ne,
+  or,
   sum,
 } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -609,6 +612,42 @@ export async function listMarketplaceItemWallets(
   });
 }
 
+export async function listMarketplaceRoleRetries(
+  guildId: string,
+  options: {
+    now?: Date;
+    limit?: number;
+    offset?: number;
+    database?: MarketplaceDatabase;
+  } = {},
+) {
+  const database = options.database ?? db;
+  const now = options.now ?? new Date();
+  const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 25)));
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  const pendingBefore = new Date(now.getTime() - 5 * 60 * 1000);
+  return database
+    .select()
+    .from(alphaMarketplacePurchasesTable)
+    .where(and(
+      eq(alphaMarketplacePurchasesTable.guildId, guildId),
+      isNotNull(alphaMarketplacePurchasesTable.awardRoleId),
+      or(
+        eq(alphaMarketplacePurchasesTable.roleStatus, "failed"),
+        and(
+          eq(alphaMarketplacePurchasesTable.roleStatus, "pending"),
+          lte(alphaMarketplacePurchasesTable.createdAt, pendingBefore),
+        ),
+      ),
+    ))
+    .orderBy(
+      asc(alphaMarketplacePurchasesTable.createdAt),
+      asc(alphaMarketplacePurchasesTable.id),
+    )
+    .limit(limit)
+    .offset(offset);
+}
+
 export async function getMarketplacePurchase(
   guildId: string,
   purchaseId: number,
@@ -655,6 +694,7 @@ export async function setMarketplaceRoleStatus(
       and(
         eq(alphaMarketplacePurchasesTable.guildId, guildId),
         eq(alphaMarketplacePurchasesTable.id, purchaseId),
+        ne(alphaMarketplacePurchasesTable.roleStatus, status),
       ),
     );
 }

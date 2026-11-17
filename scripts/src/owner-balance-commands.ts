@@ -85,6 +85,17 @@ export function isBalanceCommandOwner(
   );
 }
 
+export function isBalanceAdjustmentCommand(
+  commandName: string,
+  subcommand?: string | null,
+) {
+  return (
+    commandName === "addbalance" ||
+    commandName === "removebalance" ||
+    (commandName === "remove" && subcommand === "balance")
+  );
+}
+
 function makeBalanceAdjustmentCommand(
   name: "addbalance" | "removebalance",
   description: string,

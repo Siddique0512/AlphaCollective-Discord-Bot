@@ -15,6 +15,7 @@ import {
   buildCollectWalletWorkbook,
   collectWalletCommand,
   collectWalletPrefix,
+  isCollectWalletSubcommand,
   handleCollectWalletButton,
   handleCollectWalletCommand,
   handleCollectWalletModal,
@@ -183,6 +184,12 @@ test("registration merging preserves unrelated /collect subcommands", () => {
     () => mergeCollectWalletOptions([{ name: "wallet", type: 2 }], wallet),
     /conflicts/,
   );
+});
+
+test("collect wallet routing leaves unrelated /collect subcommands to their own handlers", () => {
+  assert.equal(isCollectWalletSubcommand("wallet"), true);
+  assert.equal(isCollectWalletSubcommand("other"), false);
+  assert.equal(isCollectWalletSubcommand(null), false);
 });
 
 test("member mentions accept actual Discord IDs, deduplicate, and reject arbitrary text", () => {

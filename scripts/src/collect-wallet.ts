@@ -64,6 +64,10 @@ const chainLabels = {
 
 export class CollectWalletInputError extends Error {}
 
+export function isCollectWalletSubcommand(subcommand?: string | null) {
+  return subcommand === "wallet";
+}
+
 export function collectWalletCommand() {
   return new SlashCommandBuilder()
     .setName("collect")

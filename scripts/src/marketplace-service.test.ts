@@ -17,6 +17,7 @@ import {
   getMarketplacePurchaseWallet,
   listMarketplaceItemBuyers,
   listMarketplaceItemWallets,
+  listMarketplaceRoleRetries,
   setMarketplaceRoleStatus,
   saveMarketplaceSettings,
 } from "./marketplace-service";
@@ -178,6 +179,20 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       assert.equal(first.purchase.totalPrice, 10);
       assert.equal(first.item.quantity, 1);
       assert.equal(first.purchase.roleStatus, "pending");
+      assert.equal(
+        (await listMarketplaceRoleRetries("isolated-market", {
+          now: new Date(first.purchase.createdAt.getTime() + 4 * 60 * 1000),
+          database: databases[0]!,
+        })).length,
+        0,
+      );
+      assert.equal(
+        (await listMarketplaceRoleRetries("isolated-market", {
+          now: new Date(first.purchase.createdAt.getTime() + 6 * 60 * 1000),
+          database: databases[0]!,
+        })).length,
+        1,
+      );
 
       const second = await confirm(pending.id, "buyer", 1);
       assert.equal(second.alreadyCompleted, true);
@@ -195,8 +210,20 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       );
       await setMarketplaceRoleStatus("isolated-market", purchase.id, "failed", databases[0]!);
       assert.equal((await rows("alpha_marketplace_purchases"))[0]?.role_status, "failed");
+      assert.equal(
+        (await listMarketplaceRoleRetries("isolated-market", {
+          database: databases[0]!,
+        })).length,
+        1,
+      );
       await setMarketplaceRoleStatus("isolated-market", purchase.id, "assigned", databases[0]!);
       assert.equal((await rows("alpha_marketplace_purchases"))[0]?.role_status, "assigned");
+      assert.equal(
+        (await listMarketplaceRoleRetries("isolated-market", {
+          database: databases[0]!,
+        })).length,
+        0,
+      );
     });
 
     await t.test("insufficient Alpha$ and ledger failures roll back balance, stock, and purchase records", async () => {

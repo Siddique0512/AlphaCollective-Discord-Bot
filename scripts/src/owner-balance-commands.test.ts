@@ -14,6 +14,7 @@ import {
   buildBalanceGrantEmbed,
   buildUserBalanceEmbed,
   handleOwnerBalanceCommand,
+  isBalanceAdjustmentCommand,
   isBalanceCommandOwner,
   mergeRemoveBalanceOptions,
   maxAlphaBalance,
@@ -86,6 +87,14 @@ test("restoring /remove balance preserves any unrelated /remove subcommands", ()
     ),
     /conflicts/,
   );
+});
+
+test("balance command routing does not capture unrelated /remove subcommands", () => {
+  assert.equal(isBalanceAdjustmentCommand("addbalance"), true);
+  assert.equal(isBalanceAdjustmentCommand("removebalance"), true);
+  assert.equal(isBalanceAdjustmentCommand("remove", "balance"), true);
+  assert.equal(isBalanceAdjustmentCommand("remove", "other"), false);
+  assert.equal(isBalanceAdjustmentCommand("collect", "wallet"), false);
 });
 
 test("only staff permissions can execute balance adjustment commands", async () => {
