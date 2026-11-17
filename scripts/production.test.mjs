@@ -130,3 +130,22 @@ test("gateway mode preserves normal startup and rejects mistyped configuration",
   assert.throws(() => productionGatewayEnabled("fasle"), /must be true or false/);
   assert.throws(() => productionGatewayEnabled(""), /must be true or false/);
 });
+
+test("missing production bundles fail before either child process starts", { timeout: 10_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "alpha-missing-build-"));
+  const botMarker = join(dir, "bot-started");
+  const apiMarker = join(dir, "api-started");
+  const botFile = join(dir, "bot.mjs");
+  const apiFile = join(dir, "api.mjs");
+  const runner = join(dir, "runner.mjs");
+  await writeFile(botFile, `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(botMarker)},'started');`);
+  await writeFile(apiFile, `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(apiMarker)},'started');`);
+  await writeFile(runner, `import {startProduction} from ${JSON.stringify(supervisor)};
+startProduction(${JSON.stringify({ botFile, apiFile: join(dir, "missing-api.mjs"), startupMs: 5000 })});`);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const child = spawn(process.execPath, [runner], { stdio: "ignore" });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 1);
+  await assert.rejects(readFile(botMarker), { code: "ENOENT" });
+  await assert.rejects(readFile(apiMarker), { code: "ENOENT" });
+});

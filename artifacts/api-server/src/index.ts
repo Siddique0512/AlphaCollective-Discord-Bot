@@ -1,25 +1,21 @@
-import app from "./app";
+import { access } from "node:fs/promises";
+import app, { statusSiteIndex } from "./app";
 import { logger } from "./lib/logger";
+import { apiBindHost, parseApiPort } from "./server-config";
 
-const rawPort = process.env["PORT"];
+const port = parseApiPort(process.env["PORT"]);
 
-if (!rawPort) {
-  throw new Error(
-    "PORT environment variable is required but was not provided.",
-  );
+try {
+  await access(statusSiteIndex);
+} catch {
+  throw new Error("AlphaCollective status website is missing; run `pnpm build` before starting.");
 }
 
-const port = Number(rawPort);
+const server = app.listen(port, apiBindHost, () => {
+  logger.info({ host: apiBindHost, port }, "AlphaCollective API and status website listening");
+});
 
-if (Number.isNaN(port) || port <= 0) {
-  throw new Error(`Invalid PORT value: "${rawPort}"`);
-}
-
-app.listen(port, (err) => {
-  if (err) {
-    logger.error({ err }, "Error listening on port");
-    process.exit(1);
-  }
-
-  logger.info({ port }, "Server listening");
+server.once("error", (error: NodeJS.ErrnoException) => {
+  logger.error({ code: error.code, host: apiBindHost, port }, "API server failed to bind.");
+  process.exitCode = 1;
 });

@@ -97,6 +97,7 @@ import {
   registerCollectWalletCommand,
   startCollectWalletMaintenance,
 } from "./collect-wallet";
+import { assertCollectWalletEncryptionReady } from "./collect-wallet-crypto";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -499,6 +500,7 @@ async function leaderboardMessage(ownerId: string, requestedPage: number) {
 }
 
 async function main() {
+  assertCollectWalletEncryptionReady();
   if (process.env.NODE_ENV === "production") {
     if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required in production.");
     await inspectProductionDatabase(pool, guildId);
@@ -1006,6 +1008,7 @@ if (process.send) {
 
 async function productionPreflight() {
   if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required.");
+  assertCollectWalletEncryptionReady();
   const inspection = await inspectProductionDatabase(pool, guildId);
   const rest = new REST({ version: "10" }).setToken(token);
   const application = await rest.get(Routes.oauth2CurrentApplication()) as { id: string };

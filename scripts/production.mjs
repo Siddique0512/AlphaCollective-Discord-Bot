@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // One supervised gateway and one health API, not two independent bot workflows.
@@ -16,6 +17,16 @@ export function startProduction({
   shutdownMs = 15_000,
   gatewayEnabled = productionGatewayEnabled(process.env.ALPHA_PRODUCTION_GATEWAY_ENABLED),
 } = {}) {
+  const requiredFiles = gatewayEnabled ? [apiFile, botFile] : [apiFile];
+  const missingFiles = requiredFiles.filter((file) => !existsSync(file));
+  if (missingFiles.length) {
+    console.error(
+      `Production build artifact missing: ${missingFiles.map((file) => file.split(/[\\/]/).at(-1)).join(", ")}. Run pnpm build before starting.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   const children = new Set();
   let stopping = false;
   let exitCode = 0;

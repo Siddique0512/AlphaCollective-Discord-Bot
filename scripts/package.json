@@ -8,7 +8,7 @@
     "start:production": "node ./production.mjs",
     "check:production": "node ./production.mjs --check",
     "prepare:orihost": "node ./prepare-orihost.mjs",
-    "test": "tsx --test ./src/*.test.ts",
+    "test": "tsx --test ./src/*.test.ts ../lib/db/src/*.test.ts ../artifacts/api-server/src/*.test.ts && node --test ./production.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
