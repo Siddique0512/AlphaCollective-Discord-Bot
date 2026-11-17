@@ -4,7 +4,7 @@ import { retiredCommandPatch, syncRetiredCommands, syncStaffCommandPermissions, 
   type CommandDefinition, type CommandRest } from "./command-retirement";
 
 const sub = (name: string) => ({ name, type: 1, description: name });
-test("retirement targets requested auction, raid, and quality paths, preserving unknown commands", () => {
+test("retirement removes only retired paths and preserves restored wallet and balance commands", () => {
   assert.deepEqual(retiredCommandPatch({ id: "a", name: "auction", type: 1,
     options: ["create", "list", "result", "results", "end", "treasury", "future"].map(sub) }),
   ["create", "end", "treasury", "future"].map(sub));
@@ -12,15 +12,11 @@ test("retirement targets requested auction, raid, and quality paths, preserving 
     options: ["settings", "configure", "review"].map(sub) }), null);
   assert.deepEqual(retiredCommandPatch({ id: "raid", name: "raid", type: 1,
     options: ["create", "entries", "submission", "submissions", "submition"].map(sub) }),
-  ["create", "submissions"].map(sub));
-  assert.deepEqual(retiredCommandPatch({ id: "collect", name: "collect", type: 1,
-    options: [sub("wallet"), sub("future")] }), [sub("future")]);
-  assert.equal(retiredCommandPatch({ id: "collect-only", name: "collect", type: 1,
-    options: [sub("wallet")] }), null);
-  assert.deepEqual(retiredCommandPatch({ id: "remove", name: "remove", type: 1,
-    options: [sub("balance"), sub("future")] }), [sub("future")]);
-  assert.equal(retiredCommandPatch({ id: "remove-only", name: "remove", type: 1,
-    options: [sub("balance")] }), null);
+  ["create", "submission", "submissions"].map(sub));
+  assert.equal(retiredCommandPatch({ id: "collect", name: "collect", type: 1,
+    options: [sub("wallet"), sub("future")] }), undefined);
+  assert.equal(retiredCommandPatch({ id: "remove", name: "remove", type: 1,
+    options: [sub("balance"), sub("future")] }), undefined);
   assert.deepEqual(retiredCommandPatch({ id: "c", name: "mint", type: 1,
     options: [{ name: "quality", type: 2, options: ["review", "settings", "configure", "future"].map(sub) }, sub("alerts")] }),
   [{ name: "quality", type: 2, options: [sub("future")] }, sub("alerts")]);
@@ -68,23 +64,22 @@ test("guild/global synchronization uses targeted patches/deletes and verifies li
   };
   const preview = await syncRetiredCommands(rest, "app", "guild");
   assert.equal(calls.length, 0);
-  assert.equal(preview[0]?.remainingTargets, 5);
+  assert.equal(preview[0]?.remainingTargets, 3);
   const result = await syncRetiredCommands(rest, "app", "guild", true);
   assert.deepEqual(result.map(item => item.remainingTargets), [0, 0]);
   assert.deepEqual(calls, [
     "patch /applications/app/guilds/guild/commands/auction-id",
     "delete /applications/app/guilds/guild/commands/quality-id",
     "patch /applications/app/guilds/guild/commands/raid-id",
-    "delete /applications/app/guilds/guild/commands/collect-id",
-    "delete /applications/app/guilds/guild/commands/remove-id",
     "patch /applications/app/commands/mint-id",
   ]);
   assert.deepEqual(commandPaths(data["/applications/app/guilds/guild/commands"]!), [
-    "auction create", "raid create", "raid submissions",
+    "auction create", "raid create", "raid submission", "raid submissions",
+    "collect wallet", "remove balance",
   ]);
   assert.deepEqual(commandPaths(data["/applications/app/commands"]!), ["mint alerts", "balance"]);
   await syncRetiredCommands(rest, "app", "guild", true);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 4);
 });
 
 test("staff visibility sync patches only the requested command roots in both scopes", async () => {

@@ -4,6 +4,10 @@ import {
   startDeadlineMaintenance,
   type DeadlineTimer,
 } from "./deadline-maintenance";
+import { auctionMaintenanceIntervalMs } from "./auction-discord";
+import { raidMaintenanceIntervalMs } from "./raid-discord";
+import { marketplaceMaintenanceIntervalMs } from "./marketplace-discord";
+import { mintAlertsPollIntervalMs } from "./mint-worker";
 
 function fakeTimers() {
   const queued: Array<{
@@ -85,4 +89,25 @@ test("deadline maintenance schedules the nearest deadline and backs off failed d
   assert.equal(timers.active()[0]?.delayMs, 60_000);
   currentTime += 60_000;
   maintenance.stop();
+});
+
+test("AlphaCollective maintenance polling remains at the requested fixed intervals", async () => {
+  assert.equal(auctionMaintenanceIntervalMs, 30 * 60 * 1000);
+  assert.equal(raidMaintenanceIntervalMs, 30 * 60 * 1000);
+  assert.equal(marketplaceMaintenanceIntervalMs, 5 * 60 * 1000);
+  assert.equal(mintAlertsPollIntervalMs, 60 * 1000);
+
+  for (const pollEveryMs of [auctionMaintenanceIntervalMs, marketplaceMaintenanceIntervalMs]) {
+    const timers = fakeTimers();
+    const maintenance = startDeadlineMaintenance({
+      async runDue() {},
+      async nextDeadline() { return undefined; },
+      onError(error) { throw error; },
+      pollEveryMs,
+      timer: timers.timer,
+    });
+    await timers.fireNext();
+    assert.equal(timers.active()[0]?.delayMs, pollEveryMs);
+    maintenance.stop();
+  }
 });

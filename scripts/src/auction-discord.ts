@@ -745,5 +745,8 @@ export function startAuctionMaintenance(
       );
     },
     retryAfterMs: 60_000,
+    pollEveryMs: auctionMaintenanceIntervalMs,
   });
 }
+
+export const auctionMaintenanceIntervalMs = 30 * 60 * 1000;

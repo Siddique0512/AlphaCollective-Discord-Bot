@@ -39,6 +39,7 @@ import {
   buildUserBalanceEmbed,
   getConfiguredBotOwnerId,
   handleOwnerBalanceCommand,
+  mergeRemoveBalanceOptions,
   ownerBalanceCommands,
 } from "./owner-balance-commands";
 import {
@@ -85,6 +86,15 @@ import {
   registerMarketplaceCommand,
   startMarketplaceMaintenance,
 } from "./marketplace-discord";
+import {
+  collectWalletPrefix,
+  createCollectWalletStore,
+  handleCollectWalletButton,
+  handleCollectWalletCommand,
+  handleCollectWalletModal,
+  registerCollectWalletCommand,
+  startCollectWalletMaintenance,
+} from "./collect-wallet";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -110,9 +120,11 @@ let stopMintAlerts: (() => Promise<void>) | undefined;
 let stopChatRewards: (() => Promise<void>) | undefined;
 let stopTesseraDailyMints: (() => Promise<void>) | undefined;
 let stopMarketplaceMaintenance: (() => void) | undefined;
+let stopCollectWalletMaintenance: (() => void) | undefined;
 let wakeAuctionMaintenance: () => void = () => {};
 let wakeRaidMaintenance: () => void = () => {};
 let wakeMarketplaceMaintenance: () => void = () => {};
+let wakeCollectWalletMaintenance: () => void = () => {};
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
 
@@ -223,6 +235,20 @@ async function registerOwnerBalanceCommands() {
     const existingCommand = commands.find(
       (command) => command.name === body.name,
     );
+    let bodyToRegister = body;
+    if (body.name === "remove" && existingCommand) {
+      const balanceOption = body.options?.[0];
+      if (!balanceOption) {
+        throw new Error("The /remove balance command definition is missing.");
+      }
+      bodyToRegister = {
+        ...body,
+        options: mergeRemoveBalanceOptions(
+          existingCommand.options,
+          balanceOption,
+        ),
+      };
+    }
     if (existingCommand) {
       await rest.patch(
         Routes.applicationGuildCommand(
@@ -230,10 +256,10 @@ async function registerOwnerBalanceCommands() {
           guildId,
           existingCommand.id,
         ),
-        { body },
+        { body: bodyToRegister },
       );
     } else {
-      await rest.post(collectionRoute, { body });
+      await rest.post(collectionRoute, { body: bodyToRegister });
     }
     logger.info({ guildId, commandName: body.name }, "Registered staff-only balance command.");
   }
@@ -510,6 +536,62 @@ async function main() {
   client.on(Events.InteractionCreate, (interaction) => {
     if (
       interaction.isModalSubmit() &&
+      interaction.customId.startsWith(`${collectWalletPrefix}:form:`)
+    ) {
+      dispatchInteraction(interaction, async () => {
+        try {
+          await handleCollectWalletModal(
+            interaction,
+            client,
+            guildId,
+            createCollectWalletStore(pool),
+            logger,
+          );
+        } finally {
+          wakeCollectWalletMaintenance();
+        }
+      });
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "collect"
+    ) {
+      dispatchInteraction(interaction, async () => {
+        try {
+          await handleCollectWalletCommand(
+            interaction,
+            client,
+            guildId,
+            createCollectWalletStore(pool),
+            logger,
+          );
+        } finally {
+          wakeCollectWalletMaintenance();
+        }
+      });
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${collectWalletPrefix}:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollectWalletButton(
+          interaction,
+          client,
+          guildId,
+          createCollectWalletStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
       interaction.customId.startsWith("tessera-daily-edit:")
     ) {
       dispatchInteraction(interaction, () =>
@@ -724,7 +806,8 @@ async function main() {
               ? (commandInteraction: ChatInputCommandInteraction) =>
                   handleEmbedTitleCommand(commandInteraction, guildId)
               : interaction.commandName === "addbalance" ||
-                  interaction.commandName === "removebalance"
+                  interaction.commandName === "removebalance" ||
+                  interaction.commandName === "remove"
                 ? (commandInteraction: ChatInputCommandInteraction) =>
                     handleOwnerBalanceCommand(commandInteraction, guildId, { logger })
               : undefined;
@@ -805,6 +888,15 @@ async function main() {
       "Could not register /marketplace; other command definitions were preserved.",
     );
   }
+  try {
+    await registerCollectWalletCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /collect wallet command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not safely register /collect wallet; other commands were preserved.",
+    );
+  }
   await registerRaidCommand(token, clientId, guildId);
   logger.info({ guildId }, "Registered the /raid command.");
   try {
@@ -856,6 +948,14 @@ async function main() {
   const marketplaceMaintenance = startMarketplaceMaintenance(client, guildId, logger);
   stopMarketplaceMaintenance = marketplaceMaintenance.stop;
   wakeMarketplaceMaintenance = marketplaceMaintenance.wake;
+  const collectWalletMaintenance = startCollectWalletMaintenance(
+    client,
+    createCollectWalletStore(pool),
+    guildId,
+    logger,
+  );
+  stopCollectWalletMaintenance = collectWalletMaintenance.stop;
+  wakeCollectWalletMaintenance = collectWalletMaintenance.wake;
   // Optional provider failures must not take balances, auctions, or raids offline.
   try {
     stopMintAlerts = await startMintAlerts(client, pool, guildId, logger);
@@ -874,6 +974,7 @@ function shutdown(signal: string): Promise<void> {
     stopAuctionMaintenance?.();
     stopRaidMaintenance?.();
     stopMarketplaceMaintenance?.();
+    stopCollectWalletMaintenance?.();
     await stopMintAlerts?.();
     await stopTesseraDailyMints?.();
     await client.destroy();

@@ -110,8 +110,11 @@ export function startRaidMaintenance(
       logger.error({ err: error, guildId }, "Raid expiry maintenance failed; retry scheduled.");
     },
     retryAfterMs: 60_000,
+    pollEveryMs: raidMaintenanceIntervalMs,
   });
 }
+
+export const raidMaintenanceIntervalMs = 30 * 60 * 1000;
 
 export async function validateAssignableRaidRole(
   guild: Guild | null,
@@ -252,8 +255,9 @@ export async function handleRaidCommand(
     "edit",
     "end",
     "submissions",
+    "submission",
   ]);
-  if (subcommand === "submission" || subcommand === "entries" || subcommand === "submition") {
+  if (subcommand === "entries" || subcommand === "submition") {
     await interaction.reply({
       content: "That raid command is retired. Use /raid submissions to review entries.",
       flags: MessageFlags.Ephemeral,
@@ -261,7 +265,7 @@ export async function handleRaidCommand(
     return;
   }
   if (
-    subcommand === "submissions" &&
+    (subcommand === "submissions" || subcommand === "submission") &&
     !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
@@ -390,7 +394,7 @@ export async function handleRaidCommand(
       return;
     }
 
-    if (subcommand === "submissions") {
+    if (subcommand === "submissions" || subcommand === "submission") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raidId = interaction.options.getInteger("raid_id", true);
       const raid = await getRaid(guildId, raidId);

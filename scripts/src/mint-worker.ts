@@ -142,6 +142,8 @@ export class MintPoller {
   }
 }
 
+export const mintAlertsPollIntervalMs = 60_000;
+
 export async function startMintAlerts(client: Client, pool: typeof databasePool, guildId: string, logger: Logger) {
   const key = process.env.OPENSEA_API_KEY;
   if (!key || process.env.ALPHA_MINT_ALERTS_ENABLED === "false") {
@@ -191,7 +193,7 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
       logger.warn("Mint alert poll failed; checkpoint retained, retrying next interval. Check OpenSea access/rate limits."));
   };
   tick();
-  const timer = setInterval(tick, 60_000);
+  const timer = setInterval(tick, mintAlertsPollIntervalMs);
   logger.info({ networks: mintNetworks, channelId: mintChannelId }, "OpenSea mint alerts scheduled.");
   return async () => { clearInterval(timer); await poller.stop(); };
 }

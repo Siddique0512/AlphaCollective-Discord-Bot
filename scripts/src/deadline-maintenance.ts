@@ -7,6 +7,7 @@ export type DeadlineMaintenanceOptions = {
   nextDeadline: () => Promise<Date | undefined>;
   onError: (error: unknown) => void;
   retryAfterMs?: number;
+  pollEveryMs?: number;
   now?: () => number;
   timer?: DeadlineTimer;
 };
@@ -60,6 +61,12 @@ export function startDeadlineMaintenance(options: DeadlineMaintenanceOptions) {
       let deadlineDelay = deadline
         ? Math.max(0, deadline.getTime() - now())
         : undefined;
+      if (options.pollEveryMs !== undefined) {
+        deadlineDelay = Math.min(
+          deadlineDelay ?? Number.POSITIVE_INFINITY,
+          options.pollEveryMs,
+        );
+      }
       if (retryDelay !== undefined) {
         // A failed, already-due operation retries after a backoff rather than
         // creating a hot loop against the database.

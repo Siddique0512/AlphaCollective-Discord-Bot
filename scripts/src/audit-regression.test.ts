@@ -137,7 +137,7 @@ test("raid submission command and legacy button deny unauthorized users before r
   assert.ok(replies.every((reply) => !("embeds" in reply)));
 });
 
-test("authorized moderation staff can review a raid privately through /raid submissions", async () => {
+test("authorized moderation staff can review privately through both raid submission aliases", async () => {
   await fixture(async (guildId) => {
     const raid = await createRaid(raidInput(guildId));
     await submitRaidProof({
@@ -147,21 +147,23 @@ test("authorized moderation staff can review a raid privately through /raid subm
       proofUrl: "https://x.com/reviewer/status/987654321",
     });
     const replies: Array<Record<string, unknown>> = [];
-    const command = {
-      guildId,
-      user: { id: "moderator" },
-      memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
-      options: {
-        getSubcommand: () => "submissions",
-        getInteger: () => raid.id,
-      },
-      async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
-      async editReply(payload: Record<string, unknown>) { replies.push(payload); },
-    };
-    await handleRaidCommand(command as never, guildId, pino({ enabled: false }));
-    assert.equal(replies[0]?.flags, MessageFlags.Ephemeral);
-    assert.match(JSON.stringify(replies[1]), /reviewed-member/);
-    assert.match(JSON.stringify(replies[1]), /987654321/);
+    for (const subcommand of ["submissions", "submission"]) {
+      const command = {
+        guildId,
+        user: { id: "moderator" },
+        memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
+        options: {
+          getSubcommand: () => subcommand,
+          getInteger: () => raid.id,
+        },
+        async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
+        async editReply(payload: Record<string, unknown>) { replies.push(payload); },
+      };
+      await handleRaidCommand(command as never, guildId, pino({ enabled: false }));
+    }
+    assert.deepEqual(replies.filter((reply) => reply.flags === MessageFlags.Ephemeral).length, 2);
+    assert.match(JSON.stringify(replies), /reviewed-member/);
+    assert.match(JSON.stringify(replies), /987654321/);
   });
 });
 

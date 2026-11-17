@@ -87,6 +87,8 @@ export async function registerMarketplaceCommand(
 
 export { marketplaceButtonPrefix };
 
+export const marketplaceMaintenanceIntervalMs = 5 * 60 * 1000;
+
 export function startMarketplaceMaintenance(
   client: Client,
   guildId: string,
@@ -107,7 +109,7 @@ export function startMarketplaceMaintenance(
           );
           unavailableLogged = true;
         }
-        return 60 * 60 * 1000;
+        return marketplaceMaintenanceIntervalMs;
       }
       return undefined;
     },
@@ -123,7 +125,8 @@ export function startMarketplaceMaintenance(
         unavailableLogged = true;
       }
     },
-    retryAfterMs: 60 * 60 * 1000,
+    retryAfterMs: marketplaceMaintenanceIntervalMs,
+    pollEveryMs: marketplaceMaintenanceIntervalMs,
   });
 }
 
