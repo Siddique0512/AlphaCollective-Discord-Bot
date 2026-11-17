@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AlphaAuction } from "@workspace/db";
 import {
+  buildAuctionMessage,
+  buildAuctionResultsMessage,
   buildEntriesMessage,
   type AuctionBidDisplay,
 } from "./auction-view";
@@ -53,6 +55,26 @@ test("Entries paginates all bidders and restricts page controls to the opener", 
   const nextButton = buttons[1]?.data;
   assert.ok(nextButton && "custom_id" in nextButton);
   assert.match(String(nextButton.custom_id), /owner-id:1$/);
+});
+
+test("active and completed auction embeds never display legacy minimum values", () => {
+  const historicalAuction = {
+    ...auction,
+    minBid: 987_654_321,
+    minIncrement: 876_543_210,
+  };
+  const active = buildAuctionMessage(historicalAuction, entries, entries.length).embeds[0]!.toJSON();
+  const completed = buildAuctionResultsMessage(
+    { ...historicalAuction, status: "completed" },
+    [{ userId: "winner", amount: 200, status: "won" }],
+    1,
+  ).toJSON();
+
+  for (const embed of [active, completed]) {
+    const fieldNames = embed.fields?.map((field) => field.name) ?? [];
+    assert.equal(fieldNames.some((name) => /minimum bid|minimum increment/i.test(name)), false);
+    assert.doesNotMatch(JSON.stringify(embed), /minimum bid|minimum increment|987,654,321|876,543,210/i);
+  }
 });
 
 test("private internal results are offered only in a staff entries view after completion", () => {

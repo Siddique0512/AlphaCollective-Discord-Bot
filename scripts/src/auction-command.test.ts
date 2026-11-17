@@ -15,15 +15,11 @@ test("auction management preserves needed tools and removes list/result/results"
 });
 
 test("create collects all per-auction details and defaults the burn rate to 40%", () => {
-  const create = auctionCommand()
-    .toJSON()
-    .options?.find((subcommand) => subcommand.name === "create");
-  const options =
-    (
-      create as
-        | { options?: Array<{ name: string; required?: boolean }> }
-        | undefined
-    )?.options ?? [];
+  const command = auctionCommand().toJSON();
+  const create = command.options?.find((subcommand) => subcommand.name === "create");
+  const edit = command.options?.find((subcommand) => subcommand.name === "edit");
+  const options = (create as { options?: Array<{ name: string; required?: boolean }> } | undefined)?.options ?? [];
+  const editOptions = (edit as { options?: Array<{ name: string; required?: boolean }> } | undefined)?.options ?? [];
 
   assert.deepEqual(
     options.map((option) => option.name),
@@ -34,12 +30,12 @@ test("create collects all per-auction details and defaults the burn rate to 40%"
       "spots",
       "spot_type",
       "end_time",
-      "minimum_bid",
-      "minimum_increment",
       "burn_percentage",
       "image",
       "rules",
     ],
   );
+  assert.equal(options.some((option) => /minimum.?bid|minimum.?increment/i.test(option.name)), false);
+  assert.equal(editOptions.some((option) => /minimum.?bid|minimum.?increment/i.test(option.name)), false);
   assert.equal(options.find((option) => option.name === "burn_percentage")?.required, false);
 });

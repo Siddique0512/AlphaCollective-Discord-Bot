@@ -171,11 +171,16 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
         await tx.update(alphaAuctionsTable).set({ status: "cancelled" })
           .where(eq(alphaAuctionsTable.id, formAuction.id));
       }
-      const first = await placeAuctionBid("isolated", auction.id, "loser", 100, tx);
+      const first = await placeAuctionBid("isolated", auction.id, "loser", 1, tx);
+      assert.equal(first.amount, 1);
       assert.equal(first.walletCiphertext, null);
       assert.equal(first.walletNetwork, null);
       await assert.rejects(saveWinnerWallet("isolated", auction.id, "loser", wallet, tx), /completed/);
-      await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 104, tx), /at least 105/);
+      await assert.rejects(
+        placeAuctionBid("isolated", auction.id, "winner", 1, tx),
+        /higher than the current highest bid/,
+      );
+      await placeAuctionBid("isolated", auction.id, "winner", 2, tx);
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 501, tx), /enough available/);
       await placeAuctionBid("isolated", auction.id, "winner", 200, tx);
       await assert.rejects(placeAuctionBid("other", auction.id, "winner", 205, tx), /not found/);

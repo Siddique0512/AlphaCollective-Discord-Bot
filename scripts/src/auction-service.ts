@@ -58,8 +58,6 @@ export type CreateAuctionInput = {
   spots: number;
   spotType: string;
   endsAt: Date;
-  minBid: number;
-  minIncrement: number;
   burnPercentage?: number;
   imageUrl: string | null;
   rules: string | null;
@@ -75,8 +73,6 @@ export type AuctionEditInput = Partial<
     | "spots"
     | "spotType"
     | "endsAt"
-    | "minBid"
-    | "minIncrement"
     | "burnPercentage"
     | "imageUrl"
     | "rules"
@@ -129,8 +125,6 @@ function assertBurnPercentage(value: number) {
 
 export async function createAuction(input: CreateAuctionInput) {
   assertWholePositive(input.spots, "Spots");
-  assertWholePositive(input.minBid, "Minimum bid");
-  assertWholePositive(input.minIncrement, "Minimum increment");
   if (input.spots > 100) {
     throw new AuctionError("Spots cannot be greater than 100.");
   }
@@ -161,8 +155,10 @@ export async function createAuction(input: CreateAuctionInput) {
       spots: input.spots,
       spotType: input.spotType,
       endsAt: input.endsAt,
-      minBid: input.minBid,
-      minIncrement: input.minIncrement,
+      // These legacy NOT NULL columns remain for compatibility with existing
+      // databases and historical rows. The values are not shown or used.
+      minBid: 1,
+      minIncrement: 1,
       burnPercentage,
       treasuryPercentage: 100 - burnPercentage,
       imageUrl: input.imageUrl,
@@ -325,13 +321,9 @@ export async function placeAuctionBid(
         asc(alphaAuctionBidsTable.userId),
       )
       .limit(1);
-    const minimumAllowed = highestBid
-      ? highestBid.amount + auction.minIncrement
-      : auction.minBid;
-
-    if (amount < minimumAllowed) {
+    if (highestBid && amount <= highestBid.amount) {
       throw new AuctionError(
-        `Your bid must be at least ${minimumAllowed.toLocaleString()} Alpha$.`,
+        `Your bid must be higher than the current highest bid of ${highestBid.amount.toLocaleString()} Alpha$.`,
       );
     }
     if (currentBid?.status === "active" && amount <= currentBid.amount) {
@@ -479,32 +471,8 @@ export async function editAuction(
     if (Object.keys(changes).length === 0) {
       throw new AuctionError("Provide at least one field to edit.");
     }
-    if (
-      changes.minBid !== undefined &&
-      changes.minBid !== auction.minBid
-    ) {
-      const [existingBid] = await tx
-        .select({ id: alphaAuctionBidsTable.id })
-        .from(alphaAuctionBidsTable)
-        .where(
-          and(
-            eq(alphaAuctionBidsTable.auctionId, auctionId),
-            eq(alphaAuctionBidsTable.status, "active"),
-          ),
-        )
-        .limit(1);
-      if (existingBid) {
-        throw new AuctionError(
-          "Starting bid cannot be changed after the first active bid.",
-        );
-      }
-    }
     if (changes.endsAt && (!Number.isFinite(changes.endsAt.getTime()) || changes.endsAt.getTime() <= Date.now())) {
       throw new AuctionError("New end time must be in the future.");
-    }
-    if (changes.minBid !== undefined) assertWholePositive(changes.minBid, "Minimum bid");
-    if (changes.minIncrement !== undefined) {
-      assertWholePositive(changes.minIncrement, "Minimum increment");
     }
     if (changes.spots !== undefined) assertWholePositive(changes.spots, "Spots");
     if (changes.spots !== undefined && changes.spots > 100) {

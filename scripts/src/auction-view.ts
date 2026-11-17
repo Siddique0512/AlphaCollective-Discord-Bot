@@ -102,11 +102,6 @@ export function buildAuctionMessage(
       { name: "Winners", value: `${auction.spots}`, inline: true },
       { name: "Spot Type", value: auction.spotType, inline: true },
       {
-        name: "Minimum Bid",
-        value: `${auction.minBid.toLocaleString()} Alpha$`,
-        inline: true,
-      },
-      {
         name: "Entries",
         value: `${entryCount}`,
         inline: true,
@@ -119,10 +114,6 @@ export function buildAuctionMessage(
       {
         name: auction.status === "active" ? `Top ${topBids.length} of ${entryCount} Entries` : "Final Winners",
         value: bidLines,
-      },
-      {
-        name: "Minimum Increment",
-        value: `${auction.minIncrement.toLocaleString()} Alpha$ above the current highest bid`,
       },
     )
     .setFooter({ text: `Auction #${auction.id} · ${statusLabel}` });

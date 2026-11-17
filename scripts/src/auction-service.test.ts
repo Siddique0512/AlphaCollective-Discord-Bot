@@ -52,8 +52,6 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       spots: 1,
       spotType: "WL",
       endsAt: new Date(Date.now() + 60 * 60 * 1000),
-      minBid: 100,
-      minIncrement: 5,
       imageUrl: null,
       rules: null,
       channelId: "test-channel",
@@ -72,13 +70,9 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     assert.equal(customSplit.treasuryPercentage, 65);
     await editAuction(guildId, auction.id, { burnPercentage: 40 });
 
-    await placeAuctionBid(guildId, auction.id, winnerId, 150);
-    await assert.rejects(
-      placeAuctionBid(guildId, auction.id, loserId, 154),
-      /at least 155/,
-    );
-    await placeAuctionBid(guildId, auction.id, loserId, 155);
-    await placeAuctionBid(guildId, auction.id, cancellerId, 160);
+    await placeAuctionBid(guildId, auction.id, winnerId, 1);
+    await placeAuctionBid(guildId, auction.id, loserId, 2);
+    await placeAuctionBid(guildId, auction.id, cancellerId, 3);
     await assert.rejects(
       placeAuctionBid(guildId, auction.id, poorBidderId, 1_000),
       /enough available Alpha\$/,
@@ -89,7 +83,7 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       auction.id,
       cancellerId,
     );
-    assert.equal(cancelledBid.amount, 160);
+    assert.equal(cancelledBid.amount, 3);
     await placeAuctionBid(guildId, auction.id, winnerId, 160);
 
     const beforeSettlement = await db
@@ -97,7 +91,7 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       .from(alphaBalancesTable)
       .where(eq(alphaBalancesTable.guildId, guildId));
     assert.equal(beforeSettlement.find((row) => row.userId === winnerId)?.balance, 340);
-    assert.equal(beforeSettlement.find((row) => row.userId === loserId)?.balance, 345);
+    assert.equal(beforeSettlement.find((row) => row.userId === loserId)?.balance, 498);
     assert.equal(beforeSettlement.find((row) => row.userId === cancellerId)?.balance, 500);
 
     const scheduledEnd = new Date(Date.now() - 1_000);
@@ -160,8 +154,6 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       spots: 1,
       spotType: "WL",
       endsAt: new Date(Date.now() + 60 * 60 * 1000),
-      minBid: 100,
-      minIncrement: 5,
       imageUrl: null,
       rules: null,
       channelId: "test-channel",
@@ -197,8 +189,6 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       spots: 1,
       spotType: "WL",
       endsAt: new Date(Date.now() + 60 * 60 * 1000),
-      minBid: 100,
-      minIncrement: 5,
       imageUrl: null,
       rules: null,
       channelId: "test-channel",

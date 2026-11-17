@@ -232,8 +232,6 @@ async function createAuctionFromCommand(
     endsAt: parseAuctionEndTime(
       interaction.options.getString("end_time", true),
     ),
-    minBid: interaction.options.getInteger("minimum_bid", true),
-    minIncrement: interaction.options.getInteger("minimum_increment", true),
     burnPercentage,
     imageUrl: validateImageUrl(interaction.options.getString("image")),
     rules: interaction.options.getString("rules")?.trim() || null,
@@ -270,8 +268,6 @@ async function editAuctionFromCommand(
   const spots = interaction.options.getInteger("spots");
   const spotType = interaction.options.getString("spot_type");
   const endTime = interaction.options.getString("end_time");
-  const minBid = interaction.options.getInteger("minimum_bid");
-  const minIncrement = interaction.options.getInteger("minimum_increment");
   const burnPercentage = interaction.options.getInteger("burn_percentage");
   const image = interaction.options.getString("image");
   const rules = interaction.options.getString("rules");
@@ -282,8 +278,6 @@ async function editAuctionFromCommand(
   if (spots !== null) changes.spots = spots;
   if (spotType !== null) changes.spotType = spotType.trim();
   if (endTime !== null) changes.endsAt = parseAuctionEndTime(endTime);
-  if (minBid !== null) changes.minBid = minBid;
-  if (minIncrement !== null) changes.minIncrement = minIncrement;
   if (burnPercentage !== null) changes.burnPercentage = burnPercentage;
   if (image !== null) changes.imageUrl = validateImageUrl(image);
   if (rules !== null) changes.rules = rules.trim().toLowerCase() === "none" ? null : rules.trim();

@@ -50,7 +50,7 @@ const raidInput = (guildId: string) => ({
 const auctionInput = (guildId: string) => ({
   guildId, creatorId: "test-staff", title: "Audit test", projectX: "Test",
   description: "Isolated automated test", spots: 1, spotType: "WL",
-  endsAt: new Date(Date.now() + 3_600_000), minBid: 100, minIncrement: 1,
+  endsAt: new Date(Date.now() + 3_600_000),
   imageUrl: null, rules: null, channelId: "test-channel",
 });
 

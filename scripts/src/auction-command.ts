@@ -51,22 +51,6 @@ function addCreateFields(subcommand: SlashCommandSubcommandBuilder) {
     )
     .addIntegerOption((option) =>
       option
-        .setName("minimum_bid")
-        .setDescription("Starting bid in whole Alpha$")
-        .setMinValue(1)
-        .setMaxValue(2_147_483_647)
-        .setRequired(true),
-    )
-    .addIntegerOption((option) =>
-      option
-        .setName("minimum_increment")
-        .setDescription("Minimum increase over the current highest bid")
-        .setMinValue(1)
-        .setMaxValue(2_147_483_647)
-        .setRequired(true),
-    )
-    .addIntegerOption((option) =>
-      option
         .setName("burn_percentage")
         .setDescription("Winning-bid percentage to burn (default 40%; remainder to Treasury)")
         .setMinValue(0)
@@ -131,20 +115,6 @@ function addEditFields(subcommand: SlashCommandSubcommandBuilder) {
         .setName("end_time")
         .setDescription("New duration or ISO date-time with timezone")
         .setMaxLength(100),
-    )
-    .addIntegerOption((option) =>
-      option
-        .setName("minimum_bid")
-        .setDescription("New starting bid; only before the first bid")
-        .setMinValue(1)
-        .setMaxValue(2_147_483_647),
-    )
-    .addIntegerOption((option) =>
-      option
-        .setName("minimum_increment")
-        .setDescription("New minimum bid increment")
-        .setMinValue(1)
-        .setMaxValue(2_147_483_647),
     )
     .addIntegerOption((option) =>
       option

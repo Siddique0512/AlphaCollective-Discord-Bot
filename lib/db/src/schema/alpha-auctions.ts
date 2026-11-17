@@ -22,6 +22,7 @@ export const alphaAuctionsTable = pgTable(
     spots: integer("spots").notNull(),
     spotType: text("spot_type").notNull(),
     endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    // Legacy NOT NULL storage retained for historical rows; no longer affects bidding.
     minBid: integer("min_bid").notNull(),
     minIncrement: integer("min_increment").notNull(),
     burnPercentage: integer("burn_percentage").notNull().default(40),
