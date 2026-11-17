@@ -4,6 +4,23 @@ This repository is a shared pnpm workspace. Configure one Railway service with
 the repository root as its source; do not choose `scripts/` or
 `artifacts/api-server/` as the service root.
 
+## One-service topology
+
+Use one service connected to this repository and set its root directory to `/`.
+That service builds the status frontend, API, and bot bundle, then runs the API
+and (when explicitly enabled) one Discord bot child under the root supervisor.
+Do not create separate runtime services for `alpha-status`, `api-server`,
+`api-spec`, `api-client-react`, or `mockup-sandbox`; they are workspace packages
+or Replit preview components, not separate production processes.
+
+If Railway already contains package-specific services, leave them untouched
+while checking their deployment status and start commands. Do not enable the
+gateway on the root service until it is confirmed that no other live service or
+host is logged into the same Discord application. Keep
+`ALPHA_PRODUCTION_GATEWAY_ENABLED=false` during initial setup. This preserves
+existing Railway resources while preventing this new root service from opening
+a second gateway during configuration.
+
 ## Service settings
 
 Set these in the Railway service's Settings:
@@ -61,8 +78,9 @@ Configure these in the Railway service's Variables tab. Never commit a
 | `OPENSEA_API_KEY` | Required for OpenSea mint alerts | Enables the existing OpenSea monitoring worker. Without it, the bot can run but mint alerts stay disabled. |
 | `PORT` | Railway-provided | HTTP port; do not hardcode it. |
 
-Set `ALPHA_PRODUCTION_GATEWAY_ENABLED=true` to run the production bot. Setting it
-to `false` starts the API/site in standby without a Discord gateway. The
+Set `ALPHA_PRODUCTION_GATEWAY_ENABLED=true` to run the production bot only after
+the existing gateway owner has been identified and a handoff is approved.
+Setting it to `false` starts the API/site in standby without a Discord gateway. The
 supervisor sets `ALPHA_BOT_ENABLED=true` and `NODE_ENV=production` for its bot
 child; do not use `ALPHA_BOT_ENABLED=false` to configure Railway.
 
