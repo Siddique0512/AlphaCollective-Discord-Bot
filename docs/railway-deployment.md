@@ -18,8 +18,9 @@ Set these in the Railway service's Settings:
 | Replicas | `1` |
 | Restart policy | `On Failure` |
 
-The root build typechecks the workspaces, builds the AlphaCollective status
-website, then builds the API and production bot bundles. The root `start` script
+The root build typechecks the production workspaces, builds the AlphaCollective
+status website, then builds the API and production bot bundles. The Replit-only
+mockup sandbox is excluded from Railway build and runtime. The root `start` script
 runs `node --enable-source-maps scripts/production.mjs`; that supervisor starts
 the API/site and exactly one bot child. The bot child uses the existing
 PostgreSQL advisory lock before logging into Discord.
