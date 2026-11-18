@@ -4,16 +4,29 @@ import test from "node:test";
 
 const rootPackage = new URL("../package.json", import.meta.url);
 
-test("Railway bot service builds and starts only the Discord bot", async () => {
+test("Railway root service builds and starts the API, status site, and one bot supervisor", async () => {
   const pkg = JSON.parse(await readFile(rootPackage, "utf8"));
 
   assert.equal(pkg.packageManager, "pnpm@10.26.1");
   assert.equal(pkg.engines.node, ">=24 <25");
   assert.equal(
-    pkg.scripts["start:railway:bot"],
-    "node --enable-source-maps scripts/dist/alpha-bot.mjs",
+    pkg.scripts["build:railway"],
+    "pnpm run build",
   );
-  assert.match(pkg.scripts["build:railway:bot"], /@workspace\/scripts run typecheck/);
-  assert.match(pkg.scripts["build:railway:bot"], /@workspace\/scripts run build:bot/);
-  assert.doesNotMatch(pkg.scripts["build:railway:bot"], /api-server|alpha-status|mockup-sandbox/);
+  assert.equal(
+    pkg.scripts["start:railway"],
+    "node --enable-source-maps scripts/production.mjs",
+  );
+  assert.match(pkg.scripts.build, /@workspace\/alpha-status run build/);
+  assert.match(pkg.scripts.build, /node scripts\/verify-status-assets\.mjs/);
+  assert.match(pkg.scripts.build, /@workspace\/api-server run build/);
+  assert.match(pkg.scripts.build, /@workspace\/scripts run build:bot/);
+  assert.ok(
+    pkg.scripts.build.indexOf("@workspace/alpha-status run build") <
+      pkg.scripts.build.indexOf("node scripts/verify-status-assets.mjs"),
+  );
+  assert.ok(
+    pkg.scripts.build.indexOf("node scripts/verify-status-assets.mjs") <
+      pkg.scripts.build.indexOf("@workspace/api-server run build"),
+  );
 });

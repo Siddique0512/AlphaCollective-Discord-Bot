@@ -1,10 +1,9 @@
-# Railway Discord bot deployment
+# Railway AlphaCollective deployment
 
-Deploy the Discord bot as one Railway application service. Do not create
-separate Railway application services for workspace packages such as
-`api-server`, `alpha-status`, `api-spec`, `api-client-react`, or
-`mockup-sandbox`. The service is for the bot process only; it does not run the
-website or HTTP API.
+Run the AlphaCollective Discord bot, API, and status website from one Railway
+application service at the monorepo root. Do not set the service root to
+`/artifacts/api-server`: doing so skips the root workspace build and leaves the
+status website absent when the API starts.
 
 ## Application service
 
@@ -12,19 +11,26 @@ Connect the `NFTGuro/AlphaCollective` repository and configure:
 
 | Setting | Value |
 | --- | --- |
-| Root directory | `/` |
-| Build command | `pnpm build:railway:bot` |
-| Start command | `pnpm start:railway:bot` |
+| Root directory | `/` (repository root) |
+| Build command | `pnpm build:railway` |
+| Start command | `pnpm start:railway` |
 | Replicas | `1` |
 | Restart policy | `On Failure` |
-| Public domain / HTTP health check | Not required for a Discord worker |
+| Health-check path | `/api/healthz` |
 
 Use Node.js 24 and pnpm 10.26.1, as declared in the root package manifest. The
-bot-only build typechecks the bot workspace and produces
-`scripts/dist/alpha-bot.mjs`; it does not build or start the API or website.
-The bot handles SIGTERM/SIGINT and uses a PostgreSQL advisory lock to prevent a
-second instance using the same database and Discord application from running
-the workers concurrently.
+root build typechecks the workspaces, builds the status site, verifies its
+published files and local asset references, builds the API server, and bundles
+the bot. The API serves the generated site from
+`artifacts/alpha-status/dist/public/`. The start command runs the existing
+supervisor, which starts the API and one Discord bot process together.
+
+Railway supplies `PORT`; the API binds to `0.0.0.0` and serves `/api/healthz`.
+The supervisor handles SIGTERM/SIGINT and uses a PostgreSQL advisory lock to
+prevent another instance using the same database and Discord application from
+running the workers concurrently. `/api/healthz` confirms the API is serving;
+it does not by itself prove the Discord gateway has connected. Check the
+supervisor logs for its gateway-ready message as well.
 
 Do not start this service while another live host is connected to the same
 Discord application. The advisory lock only coordinates instances that use the
@@ -52,7 +58,7 @@ come from `DATABASE_URL`; certificate verification is not disabled. Prefer
 
 ## Required variables
 
-Configure these on the Railway bot service:
+Configure these on the single Railway application service:
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
@@ -63,12 +69,11 @@ Configure these on the Railway bot service:
 | `BOT_OWNER_ID` | Yes | Required configured bot-owner identity. |
 | `SESSION_SECRET` | Yes, secret | Must remain exactly compatible with existing encrypted wallet records; do not rotate it. |
 | `NODE_ENV` | Yes | Set to `production` to enable production database preflight. |
-| `ALPHA_BOT_ENABLED` | Yes | Set to `true` for the direct bot start command. |
+| `PORT` | Railway-provided | Port used by the API server and Railway health check. |
 | `OPENSEA_API_KEY` | For Mint Alerts | Enables OpenSea monitoring; without it the rest of the bot can run, but Mint Alerts are unavailable. |
 
-Railway does not need to provide `PORT` because the bot-only service does not
-listen for HTTP traffic. Do not configure a public domain or HTTP health check
-for this worker.
+The combined service needs an HTTP health check at `/api/healthz`. A public
+domain is optional unless users need to visit the status website directly.
 
 Enable Discord's required Server Members and Message Content intents in the
 Discord Developer Portal. The bot registers guild commands after it connects;
@@ -76,7 +81,8 @@ starting it is therefore also a live command-registration action.
 
 ## Safe activation sequence
 
-1. Configure the single bot service at repository root with the commands above.
+1. Configure one Railway service at repository root with the build and start
+   commands above; do not use `/artifacts/api-server` as the root directory.
 2. Provision or connect PostgreSQL, but do not use a new empty database for the
    existing economy. Verify the schema, balances, transaction history, and
    encrypted-wallet compatibility before switching `DATABASE_URL`.
