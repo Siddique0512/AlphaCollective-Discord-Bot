@@ -93,5 +93,23 @@ starting it is therefore also a live command-registration action.
 5. Start the Railway bot service in an approved window. Confirm logs show the
    Discord gateway ready, workers start once, and the bot responds in Discord.
 
+## Optional standalone Alpha Status service
+
+The status site is already built and served by the combined root service above.
+Only if you intentionally keep a separate web service, configure that Railway
+service at the repository root (not the `artifacts/alpha-status` directory):
+
+| Setting | Value |
+| --- | --- |
+| Root directory | `/` |
+| Build command | `pnpm --filter @workspace/alpha-status run build` |
+| Start command | `pnpm --filter @workspace/alpha-status run start` |
+| Health-check path | `/healthz` |
+
+The standalone start command serves only the built static site; do not use the
+`dev` script in Railway. Railway supplies `PORT`. `BASE_PATH` is optional and
+defaults to `/`, which is the expected path for a Railway domain. Set it only
+when a deliberate path-prefix route is configured.
+
 This guide does not migrate data, apply schema changes, configure Railway
 services, or start the production bot.

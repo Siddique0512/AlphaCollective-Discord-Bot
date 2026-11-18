@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const rootPackage = new URL("../package.json", import.meta.url);
+const statusPackage = new URL("../artifacts/alpha-status/package.json", import.meta.url);
 
 test("Railway root service builds and starts the API, status site, and one bot supervisor", async () => {
   const pkg = JSON.parse(await readFile(rootPackage, "utf8"));
@@ -29,4 +30,12 @@ test("Railway root service builds and starts the API, status site, and one bot s
     pkg.scripts.build.indexOf("node scripts/verify-status-assets.mjs") <
       pkg.scripts.build.indexOf("@workspace/api-server run build"),
   );
+});
+
+test("standalone Alpha Status deployment builds production assets and never starts Vite dev", async () => {
+  const pkg = JSON.parse(await readFile(statusPackage, "utf8"));
+  assert.equal(pkg.scripts.build, "vite build --config ./vite.config.ts");
+  assert.equal(pkg.scripts.start, "node ./serve.mjs");
+  assert.match(pkg.scripts.dev, /vite --config \.\/vite\.config\.ts --host 0\.0\.0\.0/);
+  assert.doesNotMatch(pkg.scripts.start, /\bdev\b|vite --config/);
 });
