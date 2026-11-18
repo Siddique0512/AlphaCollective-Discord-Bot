@@ -1,8 +1,8 @@
 -- Additive AlphaCollective Marketplace schema.
 -- This file only creates new marketplace tables and indexes. It does not alter
 -- balances, existing ledger entries, auctions, raids, or any existing records.
--- Do not execute against production manually; Replit Publish applies managed
--- production schema changes after the user reviews the diff.
+-- Do not execute automatically during deployment. Review the target schema,
+-- take a restorable backup, and obtain approval before any production migration.
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS public.alpha_marketplace_settings (

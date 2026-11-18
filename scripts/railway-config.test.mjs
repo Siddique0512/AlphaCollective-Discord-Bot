@@ -1,41 +1,62 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { configureRailwayBotEnvironment, railwayBotIds } from "./railway-config.mjs";
 
 const rootPackage = new URL("../package.json", import.meta.url);
-const statusPackage = new URL("../artifacts/alpha-status/package.json", import.meta.url);
+const railwayConfig = new URL("../railway.json", import.meta.url);
 
-test("Railway root service builds and starts the API, status site, and one bot supervisor", async () => {
+test("Railway runs one bot worker without a website or HTTP health check", async () => {
   const pkg = JSON.parse(await readFile(rootPackage, "utf8"));
+  const config = JSON.parse(await readFile(railwayConfig, "utf8"));
 
   assert.equal(pkg.packageManager, "pnpm@10.26.1");
   assert.equal(pkg.engines.node, ">=24 <25");
-  assert.equal(
-    pkg.scripts["build:railway"],
-    "pnpm run build",
+  assert.equal(config.build.buildCommand, "pnpm build:railway:bot");
+  assert.equal(config.deploy.startCommand, "node --enable-source-maps scripts/railway-worker.mjs");
+  assert.equal(config.deploy.numReplicas, 1);
+  assert.equal(config.deploy.sleepApplication, false);
+  assert.equal(config.deploy.restartPolicyType, "ON_FAILURE");
+  assert.equal(config.deploy.healthcheckPath, undefined);
+  assert.equal(pkg.scripts.start, "node --enable-source-maps scripts/railway-worker.mjs");
+  assert.equal(pkg.scripts["build:railway:bot"], "pnpm run typecheck && pnpm --filter @workspace/scripts run build:bot");
+});
+
+test("the Railway worker applies the exact non-secret Discord IDs and production mode", () => {
+  assert.deepEqual(railwayBotIds, {
+    DISCORD_CLIENT_ID: "1557041241730846830",
+    BOT_OWNER_ID: "1541106547990470762",
+    DISCORD_GUILD_ID: "1505079950317715589",
+  });
+  const env = {
+    DISCORD_BOT_TOKEN: "test-token",
+    DATABASE_URL: "postgres://test",
+    SESSION_SECRET: "test-session-secret",
+  };
+  configureRailwayBotEnvironment(env);
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(railwayBotIds).map((name) => [name, env[name]])),
+    railwayBotIds,
   );
-  assert.equal(
-    pkg.scripts["start:railway"],
-    "node --enable-source-maps scripts/production.mjs",
-  );
-  assert.match(pkg.scripts.build, /@workspace\/alpha-status run build/);
-  assert.match(pkg.scripts.build, /node scripts\/verify-status-assets\.mjs/);
-  assert.match(pkg.scripts.build, /@workspace\/api-server run build/);
-  assert.match(pkg.scripts.build, /@workspace\/scripts run build:bot/);
-  assert.ok(
-    pkg.scripts.build.indexOf("@workspace/alpha-status run build") <
-      pkg.scripts.build.indexOf("node scripts/verify-status-assets.mjs"),
-  );
-  assert.ok(
-    pkg.scripts.build.indexOf("node scripts/verify-status-assets.mjs") <
-      pkg.scripts.build.indexOf("@workspace/api-server run build"),
+  assert.equal(env.NODE_ENV, "production");
+  assert.equal(env.ALPHA_BOT_ENABLED, "true");
+});
+
+test("the Railway worker rejects missing secrets without displaying secret values", () => {
+  assert.throws(
+    () => configureRailwayBotEnvironment({}),
+    /DISCORD_BOT_TOKEN, DATABASE_URL, SESSION_SECRET/,
   );
 });
 
-test("standalone Alpha Status deployment builds production assets and never starts Vite dev", async () => {
-  const pkg = JSON.parse(await readFile(statusPackage, "utf8"));
-  assert.equal(pkg.scripts.build, "vite build --config ./vite.config.ts");
-  assert.equal(pkg.scripts.start, "node ./serve.mjs");
-  assert.match(pkg.scripts.dev, /vite --config \.\/vite\.config\.ts --host 0\.0\.0\.0/);
-  assert.doesNotMatch(pkg.scripts.start, /\bdev\b|vite --config/);
+test("the Railway worker rejects a conflicting non-secret Discord ID", () => {
+  assert.throws(
+    () => configureRailwayBotEnvironment({
+      DISCORD_BOT_TOKEN: "test-token",
+      DATABASE_URL: "postgres://test",
+      SESSION_SECRET: "test-session-secret",
+      DISCORD_GUILD_ID: "wrong-guild",
+    }),
+    /DISCORD_GUILD_ID does not match/,
+  );
 });

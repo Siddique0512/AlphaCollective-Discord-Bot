@@ -8,14 +8,15 @@
   },
   "scripts": {
     "preinstall": "node -e \"if (!process.env.npm_config_user_agent?.startsWith('pnpm/')) { console.error('Use pnpm instead'); process.exit(1) }\"",
-    "build": "pnpm run typecheck && pnpm --filter @workspace/alpha-status run build && node scripts/verify-status-assets.mjs && pnpm --filter @workspace/api-server run build && pnpm --filter @workspace/scripts run build:bot",
-    "build:railway": "pnpm run build",
-    "build:railway:bot": "pnpm --filter @workspace/scripts run typecheck && pnpm --filter @workspace/scripts run build:bot",
-    "start": "node --enable-source-maps scripts/production.mjs",
-    "start:railway": "node --enable-source-maps scripts/production.mjs",
-    "start:railway:bot": "node --enable-source-maps scripts/dist/alpha-bot.mjs",
+    "build": "pnpm run build:railway:bot",
+    "build:railway": "pnpm run build:railway:bot",
+    "build:railway:bot": "pnpm run typecheck && pnpm --filter @workspace/scripts run build:bot",
+    "start": "node --enable-source-maps scripts/railway-worker.mjs",
+    "start:railway": "node --enable-source-maps scripts/railway-worker.mjs",
+    "start:railway:bot": "node --enable-source-maps scripts/railway-worker.mjs",
+    "test": "pnpm --filter @workspace/scripts run test",
     "typecheck:libs": "tsc --build",
-    "typecheck": "pnpm run typecheck:libs && pnpm -r --filter @workspace/alpha-status --filter @workspace/api-server --filter \"./scripts\" --if-present run typecheck"
+    "typecheck": "pnpm run typecheck:libs && pnpm --filter @workspace/scripts run typecheck"
   },
   "private": true,
   "devDependencies": {
