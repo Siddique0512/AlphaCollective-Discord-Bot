@@ -9,7 +9,9 @@
   "scripts": {
     "preinstall": "node -e \"if (!process.env.npm_config_user_agent?.startsWith('pnpm/')) { console.error('Use pnpm instead'); process.exit(1) }\"",
     "build": "pnpm run typecheck && pnpm --filter @workspace/alpha-status run build && pnpm --filter @workspace/api-server run build",
+    "build:railway:bot": "pnpm --filter @workspace/scripts run typecheck && pnpm --filter @workspace/scripts run build:bot",
     "start": "node --enable-source-maps scripts/production.mjs",
+    "start:railway:bot": "node --enable-source-maps scripts/dist/alpha-bot.mjs",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter @workspace/alpha-status --filter @workspace/api-server --filter \"./scripts\" --if-present run typecheck"
   },

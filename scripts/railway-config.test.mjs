@@ -4,14 +4,16 @@ import test from "node:test";
 
 const rootPackage = new URL("../package.json", import.meta.url);
 
-test("Railway root service builds the frontend, API, and bot without building Replit mockups", async () => {
+test("Railway bot service builds and starts only the Discord bot", async () => {
   const pkg = JSON.parse(await readFile(rootPackage, "utf8"));
 
   assert.equal(pkg.packageManager, "pnpm@10.26.1");
   assert.equal(pkg.engines.node, ">=24 <25");
-  assert.equal(pkg.scripts.start, "node --enable-source-maps scripts/production.mjs");
-  assert.match(pkg.scripts.build, /pnpm run typecheck/);
-  assert.match(pkg.scripts.build, /@workspace\/alpha-status run build/);
-  assert.match(pkg.scripts.build, /@workspace\/api-server run build/);
-  assert.doesNotMatch(pkg.scripts.build, /mockup-sandbox/);
+  assert.equal(
+    pkg.scripts["start:railway:bot"],
+    "node --enable-source-maps scripts/dist/alpha-bot.mjs",
+  );
+  assert.match(pkg.scripts["build:railway:bot"], /@workspace\/scripts run typecheck/);
+  assert.match(pkg.scripts["build:railway:bot"], /@workspace\/scripts run build:bot/);
+  assert.doesNotMatch(pkg.scripts["build:railway:bot"], /api-server|alpha-status|mockup-sandbox/);
 });
