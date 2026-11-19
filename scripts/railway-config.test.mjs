@@ -12,6 +12,7 @@ test("Railway runs one bot worker without a website or HTTP health check", async
 
   assert.equal(pkg.packageManager, "pnpm@10.26.1");
   assert.equal(pkg.engines.node, ">=24 <25");
+  assert.equal(config.build.builder, "RAILPACK");
   assert.equal(config.build.buildCommand, "pnpm build:railway:bot");
   assert.equal(config.deploy.startCommand, "node --enable-source-maps scripts/railway-worker.mjs");
   assert.equal(config.deploy.numReplicas, 1);
@@ -39,7 +40,28 @@ test("the Railway worker applies the exact non-secret Discord IDs and production
     railwayBotIds,
   );
   assert.equal(env.NODE_ENV, "production");
+  assert.equal(env.ALPHA_BOT_ENABLED, "false");
+});
+
+test("the Railway gateway remains disabled unless explicitly enabled", () => {
+  const env = {
+    DISCORD_BOT_TOKEN: "test-token",
+    DATABASE_URL: "postgres://test",
+    SESSION_SECRET: "test-session-secret",
+    ALPHA_BOT_ENABLED: "TRUE",
+  };
+  configureRailwayBotEnvironment(env);
   assert.equal(env.ALPHA_BOT_ENABLED, "true");
+
+  assert.throws(
+    () => configureRailwayBotEnvironment({
+      DISCORD_BOT_TOKEN: "test-token",
+      DATABASE_URL: "postgres://test",
+      SESSION_SECRET: "test-session-secret",
+      ALPHA_BOT_ENABLED: "yes",
+    }),
+    /ALPHA_BOT_ENABLED must be either true or false/,
+  );
 });
 
 test("the Railway worker rejects missing secrets without displaying secret values", () => {

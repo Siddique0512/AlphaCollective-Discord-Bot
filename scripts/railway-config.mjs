@@ -12,6 +12,11 @@ export function configureRailwayBotEnvironment(env = process.env) {
     throw new Error(`Missing required Railway variables: ${missing.join(", ")}.`);
   }
 
+  const botEnabled = env.ALPHA_BOT_ENABLED?.trim().toLowerCase() ?? "";
+  if (botEnabled && botEnabled !== "true" && botEnabled !== "false") {
+    throw new Error("ALPHA_BOT_ENABLED must be either true or false.");
+  }
+
   for (const [name, expected] of Object.entries(railwayBotIds)) {
     const configured = env[name]?.trim();
     if (configured && configured !== expected) {
@@ -21,6 +26,6 @@ export function configureRailwayBotEnvironment(env = process.env) {
   }
 
   env.NODE_ENV = "production";
-  env.ALPHA_BOT_ENABLED = "true";
+  env.ALPHA_BOT_ENABLED = botEnabled || "false";
   return env;
 }
