@@ -27,7 +27,7 @@ import type { Logger } from "pino";
 export const tesseraDailyMintConfig = {
   sourceChannelId: "1564931714520977448",
   destinationChannelId: "1510205687886647317",
-  alphaArmyRoleId: "1505082149454348299",
+  alphaArmyRoleId: "1566191312984739980",
 } as const;
 
 type SqlPool = Pick<typeof pool, "query" | "connect">;
