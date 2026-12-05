@@ -130,6 +130,7 @@ let wakeMarketplaceMaintenance: () => void = () => {};
 let wakeCollectWalletMaintenance: () => void = () => {};
 let releaseInstanceLock: (() => void) | undefined;
 const gatewayStartupAbort = new AbortController();
+let startupStage = "module initialization";
 
 function dispatchInteraction(
   interaction: Interaction,
@@ -500,11 +501,14 @@ async function leaderboardMessage(ownerId: string, requestedPage: number) {
 }
 
 async function main() {
+  startupStage = "wallet encryption validation";
   assertCollectWalletEncryptionReady();
   if (process.env.NODE_ENV === "production") {
     if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required in production.");
+    startupStage = "read-only PostgreSQL production preflight";
     await inspectProductionDatabase(pool, guildId);
   }
+  startupStage = "PostgreSQL single-instance lock";
   releaseInstanceLock = await acquireBotInstanceLock(
     await pool.connect(),
     clientId,
@@ -870,10 +874,14 @@ async function main() {
     );
   });
 
+  startupStage = "chat-reward listener startup";
   stopChatRewards = await startChatRewards(client, guildId, logger);
   gatewayStartupAbort.signal.throwIfAborted();
+  startupStage = "Discord Gateway login";
   await client.login(token);
+  startupStage = "Discord Gateway ready event";
   await ready;
+  startupStage = "post-login workers and command registration";
   try {
     stopTesseraDailyMints = await startTesseraDailyMints(client, pool, guildId, logger);
   } catch {
@@ -969,6 +977,7 @@ async function main() {
     logger.error("Mint alerts could not initialize; existing bot features remain available. Check OpenSea key, network access, and alert tables.");
   }
   logger.info({ guildId }, "AlphaCollective bot is ready.");
+  startupStage = "ready";
   process.send?.({ type: "alpha-bot-ready" });
 }
 
@@ -1030,12 +1039,12 @@ if (process.argv.includes("--preflight")) {
     await shutdown("preflight_complete");
   }
 } else if (process.env.ALPHA_BOT_ENABLED === "false") {
-  logger.info("Development gateway is disabled. Production owns the Discord bot.");
+  logger.info("Discord Gateway is disabled by ALPHA_BOT_ENABLED.");
   await pool.end();
 } else void main().catch(async (error: unknown) => {
   if (gatewayStartupAbort.signal.aborted) return;
   logger.fatal(
-    { err: error, guildId },
+    { err: error, guildId, startupStage },
     "AlphaCollective bot failed to start. Check the token, database, and Server Members / Message Content intents.",
   );
   await shutdown("startup_failure").catch((closeError: unknown) => {

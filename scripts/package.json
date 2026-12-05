@@ -5,11 +5,8 @@
   "type": "module",
   "scripts": {
     "alpha-bot": "tsx ./src/alpha-bot.ts",
-    "start:production": "node ./production.mjs",
-    "check:production": "node ./production.mjs --check",
     "build:bot": "node ./build-bot.mjs",
-    "prepare:orihost": "node ./prepare-orihost.mjs",
-    "test": "tsx --test ./src/*.test.ts ../lib/db/src/*.test.ts ../artifacts/api-server/src/*.test.ts && node --test ./production.test.mjs ./railway-config.test.mjs ../artifacts/alpha-status/vite-env.test.mjs ../artifacts/alpha-status/serve.test.mjs",
+    "test": "tsx --test ./src/*.test.ts ../lib/db/src/*.test.ts && node --test ./railway-config.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

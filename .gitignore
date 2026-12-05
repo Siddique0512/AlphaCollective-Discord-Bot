@@ -53,9 +53,9 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+.agents/
 .env
 .env.*
-!.env.example
 /generated-artifacts/
 # Database exports and private restore archives must never enter Git.
 /.local/private-backups/
