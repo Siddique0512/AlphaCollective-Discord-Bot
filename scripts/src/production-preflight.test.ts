@@ -66,3 +66,18 @@ test("missing auction outbox table aborts the read-only startup check", async ()
   assert.equal(database.released, true);
   assert.ok(database.queries.every((sql) => /^(BEGIN|SELECT|ROLLBACK)/.test(sql)));
 });
+
+test("missing Collab tables abort the read-only startup check", async () => {
+  for (const table of [
+    "alpha_collab_submissions",
+    "alpha_collab_status_history",
+  ]) {
+    const database = fixture({ missingTable: table });
+    await assert.rejects(
+      inspectProductionDatabase(database, "test-server"),
+      /missing relation/,
+    );
+    assert.equal(database.queries.at(-1), "ROLLBACK");
+    assert.equal(database.released, true);
+  }
+});

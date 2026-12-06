@@ -27,3 +27,4 @@ export * from "./alpha-chat-rewards";
 export * from "./alpha-tessera-daily-mints";
 export * from "./alpha-marketplace";
 export * from "./alpha-collect-wallets";
+export * from "./alpha-collabs";

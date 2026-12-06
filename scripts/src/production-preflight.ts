@@ -12,7 +12,11 @@ export const economyTables = [
   "alpha_raid_submission_events",
 ] as const;
 
-export const criticalFeatureTables = ["alpha_auction_announcements"] as const;
+export const criticalFeatureTables = [
+  "alpha_auction_announcements",
+  "alpha_collab_submissions",
+  "alpha_collab_status_history",
+] as const;
 
 interface InspectionPool {
   connect(): Promise<{

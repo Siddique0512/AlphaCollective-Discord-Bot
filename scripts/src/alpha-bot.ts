@@ -98,6 +98,24 @@ import {
   startCollectWalletMaintenance,
 } from "./collect-wallet";
 import { assertCollectWalletEncryptionReady } from "./collect-wallet-crypto";
+import {
+  collabButtonPrefix,
+  collabDeleteCancelId,
+  collabDeleteConfirmId,
+  handleCheckIfCmReachedOutCommand,
+  handleCollabStatusButton,
+  handleCollabStatusCommand,
+  handleCollabStatusSelect,
+  handleDeleteCollabsInformationButton,
+  handleDeleteCollabsInformationCommand,
+  handleSubmitCollabCommand,
+  registerCollabCommands,
+} from "./collab-discord";
+import { PostgresCollabStore } from "./collab-store";
+import {
+  collabSubmissionChannelEnv,
+  isValidCollabChannelId,
+} from "./collab-domain";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -543,6 +561,103 @@ async function main() {
 
   client.on(Events.InteractionCreate, (interaction) => {
     if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "submitcollab"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleSubmitCollabCommand(
+          interaction,
+          client,
+          guildId,
+          new PostgresCollabStore(pool),
+          logger,
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "collabstatus"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollabStatusCommand(
+          interaction,
+          guildId,
+          new PostgresCollabStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "checkifcmreachedout"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCheckIfCmReachedOutCommand(
+          interaction,
+          guildId,
+          new PostgresCollabStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "deletecollabsinformation"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleDeleteCollabsInformationCommand(interaction, guildId),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${collabButtonPrefix}:status:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollabStatusButton(
+          interaction,
+          guildId,
+          new PostgresCollabStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isStringSelectMenu() &&
+      interaction.customId.startsWith(`${collabButtonPrefix}:status-select:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollabStatusSelect(
+          interaction,
+          guildId,
+          new PostgresCollabStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      (interaction.customId === collabDeleteConfirmId ||
+        interaction.customId === collabDeleteCancelId)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleDeleteCollabsInformationButton(
+          interaction,
+          new PostgresCollabStore(pool),
+          guildId,
+        ),
+      );
+      return;
+    }
+
+    if (
       interaction.isModalSubmit() &&
       interaction.customId.startsWith(`${collectWalletPrefix}:form:`)
     ) {
@@ -903,6 +1018,15 @@ async function main() {
     );
   }
   try {
+    await registerCollabCommands(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the four Collab submission commands.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not register Collab commands; existing command definitions were preserved.",
+    );
+  }
+  try {
     await registerCollectWalletCommand(token, clientId, guildId);
     logger.info({ guildId }, "Registered the /collect wallet command.");
   } catch (error) {
@@ -1017,6 +1141,9 @@ if (process.send) {
 
 async function productionPreflight() {
   if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required.");
+  if (!isValidCollabChannelId(process.env[collabSubmissionChannelEnv])) {
+    throw new Error("A valid COLLAB_SUBMISSIONS_CHANNEL_ID is required.");
+  }
   assertCollectWalletEncryptionReady();
   const inspection = await inspectProductionDatabase(pool, guildId);
   const rest = new REST({ version: "10" }).setToken(token);
