@@ -19,6 +19,7 @@ import {
   hasWalletsCommandAccess,
   parseWalletMemberMentions,
   walletsCommand,
+  walletsMaximumMembers,
   type WalletsNetwork,
   type WalletsOptions,
   type WalletsOutputRecord,
@@ -186,6 +187,10 @@ test("wallets slash definition requires wallet type, members, and output format"
     options.filter((option) => !option.required).map((option) => option.name),
     ["username", "user_id", "x_handle"],
   );
+  const membersOption = options.find((option) => option.name === "members") as
+    | { max_length?: number }
+    | undefined;
+  assert.equal(membersOption?.max_length, 6_000);
 });
 
 test("member selection accepts distinct Discord mentions and rejects arbitrary text", () => {
@@ -195,6 +200,20 @@ test("member selection accepts distinct Discord mentions and rejects arbitrary t
   );
   assert.throws(() => parseWalletMemberMentions(`${memberA} ${memberB}`), /actual Discord member mentions/);
   assert.throws(() => parseWalletMemberMentions(""), /at least one/);
+});
+
+test("member selection accepts 200 unique mentions and rejects 201", () => {
+  const mentions = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) => `<@!${(1_000_000_000_000_000_000_000n + BigInt(index)).toString()}>`,
+    ).join(" ");
+  assert.equal(walletsMaximumMembers, 200);
+  assert.equal(parseWalletMemberMentions(mentions(200)).length, 200);
+  assert.throws(
+    () => parseWalletMemberMentions(mentions(201)),
+    /no more than 200 members/,
+  );
 });
 
 test("only Collab Managers or moderation permissions pass server-side authorization", () => {

@@ -17,7 +17,7 @@ import { hasAuthorizedStaffPermissions } from "./staff-permissions";
 import type { EncryptedWalletAccount, WalletsStore } from "./wallets-store";
 
 export const walletsCommandName = "wallets";
-export const walletsMaximumMembers = 25;
+export const walletsMaximumMembers = 200;
 
 export type WalletsNetwork = "evm" | "sol" | "btc";
 export type WalletsOutputFormat = "copiable" | "spreadsheet";
@@ -56,8 +56,8 @@ export function walletsCommand() {
     .addStringOption((option) =>
       option
         .setName("members")
-        .setDescription("Space-separated Discord member mentions (up to 25)")
-        .setMaxLength(1_000)
+        .setDescription("Space-separated Discord member mentions (up to 200)")
+        .setMaxLength(6_000)
         .setRequired(true),
     )
     .addStringOption((option) =>
