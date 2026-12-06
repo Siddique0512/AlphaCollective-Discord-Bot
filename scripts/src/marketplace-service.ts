@@ -34,6 +34,7 @@ import {
 
 const maxAlphaBalance = 2_147_483_647;
 const checkoutLifetimeMs = 15 * 60 * 1000;
+export const marketplaceSoldOutRetentionMs = 24 * 60 * 60 * 1000;
 
 export class MarketplaceError extends Error {
   constructor(message: string) {
@@ -211,6 +212,66 @@ export async function listMarketplaceItemsForRefresh(
       ),
     )
     .orderBy(alphaMarketplaceItemsTable.id);
+}
+
+export async function expireSoldOutMarketplaceItems(
+  now = new Date(),
+  database: MarketplaceDatabase = db,
+  guildId?: string,
+) {
+  if (!Number.isFinite(now.getTime())) {
+    throw new MarketplaceError("Marketplace expiry time is invalid.");
+  }
+  const filters = [
+    eq(alphaMarketplaceItemsTable.status, "sold_out"),
+    lte(
+      alphaMarketplaceItemsTable.updatedAt,
+      new Date(now.getTime() - marketplaceSoldOutRetentionMs),
+    ),
+  ];
+  if (guildId) filters.push(eq(alphaMarketplaceItemsTable.guildId, guildId));
+  return database
+    .update(alphaMarketplaceItemsTable)
+    .set({ status: "disabled", updatedAt: now })
+    .where(and(...filters))
+    .returning();
+}
+
+export async function listMarketplaceListingsPendingRemoval(
+  guildId: string,
+  database: MarketplaceDatabase = db,
+) {
+  return database
+    .select()
+    .from(alphaMarketplaceItemsTable)
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.status, "disabled"),
+        isNotNull(alphaMarketplaceItemsTable.messageId),
+      ),
+    )
+    .orderBy(asc(alphaMarketplaceItemsTable.id));
+}
+
+export async function clearMarketplaceListingMessage(
+  guildId: string,
+  itemId: number,
+  messageId: string,
+  database: MarketplaceDatabase = db,
+) {
+  const [item] = await database
+    .update(alphaMarketplaceItemsTable)
+    .set({ messageId: null })
+    .where(
+      and(
+        eq(alphaMarketplaceItemsTable.guildId, guildId),
+        eq(alphaMarketplaceItemsTable.id, itemId),
+        eq(alphaMarketplaceItemsTable.messageId, messageId),
+      ),
+    )
+    .returning({ id: alphaMarketplaceItemsTable.id });
+  return Boolean(item);
 }
 
 export async function getMarketplaceCheckoutItem(

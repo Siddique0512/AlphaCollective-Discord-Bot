@@ -98,6 +98,7 @@ import {
   startCollectWalletMaintenance,
 } from "./collect-wallet";
 import { assertCollectWalletEncryptionReady } from "./collect-wallet-crypto";
+import { assertLinkedAccountsEncryptionReady } from "./linked-accounts-crypto";
 import {
   collabButtonPrefix,
   collabDeleteCancelId,
@@ -523,6 +524,7 @@ async function leaderboardMessage(ownerId: string, requestedPage: number) {
 async function main() {
   startupStage = "wallet encryption validation";
   assertCollectWalletEncryptionReady();
+  assertLinkedAccountsEncryptionReady();
   if (process.env.NODE_ENV === "production") {
     if (!getConfiguredBotOwnerId()) throw new Error("A valid BOT_OWNER_ID is required in production.");
     startupStage = "read-only PostgreSQL production preflight";
@@ -1171,6 +1173,7 @@ async function productionPreflight() {
     throw new Error("A valid COLLAB_SUBMISSIONS_CHANNEL_ID is required.");
   }
   assertCollectWalletEncryptionReady();
+  assertLinkedAccountsEncryptionReady();
   const inspection = await inspectProductionDatabase(pool, guildId);
   const rest = new REST({ version: "10" }).setToken(token);
   const application = await rest.get(Routes.oauth2CurrentApplication()) as { id: string };

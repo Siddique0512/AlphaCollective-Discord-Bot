@@ -20,11 +20,13 @@ import type {
 import {
   activateMarketplaceItem,
   cancelMarketplaceCheckout,
+  clearMarketplaceListingMessage,
   confirmMarketplaceCheckout,
   createMarketplaceCheckout,
   createMarketplaceItem,
   disableMarketplaceItem,
   expireMarketplaceCheckouts,
+  expireSoldOutMarketplaceItems,
   getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
   getMarketplaceCheckoutItem,
@@ -32,6 +34,7 @@ import {
   hasMarketplaceRoleGate,
   listMarketplaceItemBuyers,
   listMarketplaceItemsForRefresh,
+  listMarketplaceListingsPendingRemoval,
   listMarketplaceItemWallets,
   listMarketplaceRoleRetries,
   marketplaceCheckoutCost,
@@ -104,6 +107,7 @@ export function startMarketplaceMaintenance(
   return startDeadlineMaintenance({
     async runDue() {
       try {
+        await removeExpiredMarketplaceListings(client, guildId, logger);
         await expireMarketplaceCheckouts(new Date(), undefined, guildId);
         unavailableLogged = false;
       } catch (error) {
@@ -210,11 +214,18 @@ export async function refreshMarketplaceListingsOnStartup(
   dependencies: {
     listItems: (guildId: string) => ReturnType<typeof listMarketplaceItemsForRefresh>;
     getSettings: (guildId: string) => ReturnType<typeof getMarketplaceSettings>;
+    removeExpired?: (
+      client: Pick<Client, "channels">,
+      guildId: string,
+      logger: MarketplaceLogger,
+    ) => Promise<void>;
   } = {
     listItems: listMarketplaceItemsForRefresh,
     getSettings: getMarketplaceSettings,
+    removeExpired: removeExpiredMarketplaceListings,
   },
 ) {
+  await dependencies.removeExpired?.(client, guildId, logger);
   let items: Awaited<ReturnType<typeof listMarketplaceItemsForRefresh>>;
   try {
     items = await dependencies.listItems(guildId);
@@ -256,6 +267,81 @@ export async function refreshMarketplaceListingsOnStartup(
       { err: error, guildId },
       "Could not refresh the Marketplace header.",
     );
+  }
+}
+
+export async function removeExpiredMarketplaceListings(
+  client: Pick<Client, "channels">,
+  guildId: string,
+  logger: MarketplaceLogger,
+  dependencies: {
+    expireDue: () => ReturnType<typeof expireSoldOutMarketplaceItems>;
+    listPendingRemoval: () => ReturnType<typeof listMarketplaceListingsPendingRemoval>;
+    clearMessage: (
+      guildId: string,
+      itemId: number,
+      messageId: string,
+    ) => ReturnType<typeof clearMarketplaceListingMessage>;
+  } = {
+    expireDue: () => expireSoldOutMarketplaceItems(new Date(), undefined, guildId),
+    listPendingRemoval: () => listMarketplaceListingsPendingRemoval(guildId),
+    clearMessage: clearMarketplaceListingMessage,
+  },
+) {
+  let newlyExpired: Awaited<ReturnType<typeof expireSoldOutMarketplaceItems>> = [];
+  try {
+    newlyExpired = await dependencies.expireDue();
+  } catch {
+    logger.warn(
+      { guildId },
+      "Sold-out Marketplace expiry is waiting for its database schema.",
+    );
+  }
+
+  let pendingRemoval: Awaited<ReturnType<typeof listMarketplaceListingsPendingRemoval>> = [];
+  try {
+    pendingRemoval = await dependencies.listPendingRemoval();
+  } catch {
+    logger.warn(
+      { guildId },
+      "Expired Marketplace listing cleanup is waiting for its database schema.",
+    );
+  }
+
+  const listings = new Map(
+    [...newlyExpired, ...pendingRemoval].map((item) => [item.id, item]),
+  );
+  for (const item of listings.values()) {
+    const messageId = item.messageId;
+    if (!messageId) continue;
+    try {
+      const channel = await client.channels.fetch(item.channelId);
+      if (!channel?.isTextBased()) {
+        await dependencies.clearMessage(guildId, item.id, messageId);
+        continue;
+      }
+      const message = await channel.messages.fetch(messageId).catch((error: unknown) => {
+        if (["10003", "10008"].includes(getErrorCode(error) ?? "")) return null;
+        throw error;
+      });
+      await message?.delete();
+      await dependencies.clearMessage(guildId, item.id, messageId);
+    } catch (error) {
+      const code = getErrorCode(error);
+      if (code === "10003" || code === "10008") {
+        await dependencies.clearMessage(guildId, item.id, messageId).catch(() => false);
+        continue;
+      }
+      logger.warn(
+        {
+          guildId,
+          itemId: item.id,
+          errorName: getErrorName(error),
+          errorCode: code,
+        },
+        "An expired Marketplace listing could not be removed; cleanup will retry.",
+      );
+    }
   }
 }
 
@@ -403,6 +489,12 @@ export async function handleMarketplaceButton(
         checkoutId,
         userId: interaction.user.id,
       });
+      const purchaseLogDelivered = await logNewMarketplacePurchase(
+        client,
+        guildId,
+        result,
+        logger,
+      );
       const roleAssigned = await assignMarketplaceRole(
         client,
         guildId,
@@ -415,10 +507,13 @@ export async function handleMarketplaceButton(
           ? " The item role was assigned."
           : " Payment completed, but role assignment failed. Contact Marketplace staff for help."
         : "";
+      const logNote = purchaseLogDelivered === false
+        ? " The purchase succeeded, but its engagement log could not be delivered; Marketplace staff should check the log channel permissions."
+        : "";
       await interaction.editReply({
         content: result.alreadyCompleted
           ? `This purchase was already completed; Alpha$ was not charged again.${roleNote}`
-          : `Purchase complete: **${result.purchase.totalPrice.toLocaleString()} Alpha$** charged.${roleNote}`,
+          : `Purchase complete: **${result.purchase.totalPrice.toLocaleString()} Alpha$** charged.${roleNote}${logNote}`,
         embeds: [],
         components: [],
       });
@@ -436,12 +531,13 @@ export async function handleMarketplaceButton(
   }
 
   if (action === "cancel") {
+    await interaction.deferUpdate();
     const cancelled = await cancelMarketplaceCheckout({
       guildId,
       checkoutId: parseCheckoutId(id),
       userId: interaction.user.id,
     });
-    await interaction.update({
+    await interaction.editReply({
       content: cancelled ? "Checkout cancelled. No Alpha$ was charged." : "This checkout is no longer available.",
       embeds: [],
       components: [],
@@ -449,8 +545,50 @@ export async function handleMarketplaceButton(
   }
 }
 
+const marketplaceEngagementLogChannelId = "1578721146122149988";
+
+export async function sendMarketplacePurchaseEngagementLog(
+  client: Pick<Client, "channels">,
+  purchase: Pick<AlphaMarketplacePurchase, "id" | "userId" | "totalPrice">,
+  itemName: string,
+) {
+  const channel = await client.channels.fetch(marketplaceEngagementLogChannelId);
+  if (!channel?.isSendable()) {
+    throw new Error("Marketplace engagement log channel is unavailable.");
+  }
+  const safeItemName = itemName.replace(/[\r\n]+/g, " ").trim();
+  await channel.send({
+    content: `🛒 <@${purchase.userId}> redeemed ${safeItemName} for ${purchase.totalPrice} Alpha$.`,
+    allowedMentions: { parse: [], users: [purchase.userId], roles: [] },
+    nonce: `mp-${purchase.id}`,
+    enforceNonce: true,
+  });
+}
+
+export async function logNewMarketplacePurchase(
+  client: Pick<Client, "channels">,
+  guildId: string,
+  result: Awaited<ReturnType<typeof confirmMarketplaceCheckout>>,
+  logger: MarketplaceLogger,
+) {
+  if (result.alreadyCompleted) return null;
+  try {
+    await sendMarketplacePurchaseEngagementLog(client, result.purchase, result.item.name);
+    return true;
+  } catch {
+    logger.warn(
+      { guildId, purchaseId: result.purchase.id },
+      "A Marketplace purchase succeeded, but its engagement log could not be delivered.",
+    );
+    return false;
+  }
+}
+
 export async function handleMarketplaceBuyersButton(
-  interaction: Pick<ButtonInteraction, "deferReply" | "editReply">,
+  interaction: Pick<
+    ButtonInteraction,
+    "deferReply" | "editReply" | "memberPermissions" | "guildId"
+  >,
   guildId: string,
   itemId: number,
   dependencies: {
@@ -470,17 +608,38 @@ export async function handleMarketplaceBuyersButton(
   },
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const item = await dependencies.getItem(guildId, itemId);
-  if (!item) {
-    await interaction.editReply("This marketplace item could not be found.");
+  if (interaction.guildId !== guildId) {
+    await interaction.editReply({
+      content: "Marketplace buyer history is only available in the configured server.",
+      allowedMentions: { parse: [] },
+    });
     return;
   }
-  const purchases = await dependencies.listBuyers(guildId, item.id, 10);
-  const reply = buildPrivateMarketplaceBuyersReply(item.name, purchases);
-  await interaction.editReply({
-    content: reply.content,
-    allowedMentions: reply.allowedMentions,
-  });
+  if (!hasMarketplaceStaffPermission(interaction.memberPermissions)) {
+    await interaction.editReply({
+      content: "Only authorized Marketplace staff can view buyer history.",
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+  try {
+    const item = await dependencies.getItem(guildId, itemId);
+    if (!item) {
+      await interaction.editReply("This marketplace item could not be found.");
+      return;
+    }
+    const purchases = await dependencies.listBuyers(guildId, item.id, 10);
+    const reply = buildPrivateMarketplaceBuyersReply(item.name, purchases);
+    await interaction.editReply({
+      content: reply.content,
+      allowedMentions: reply.allowedMentions,
+    });
+  } catch {
+    await interaction.editReply({
+      content: "Marketplace buyer history could not be loaded. Contact Marketplace staff.",
+      allowedMentions: { parse: [] },
+    });
+  }
 }
 
 export async function handleMarketplaceWalletsButton(
@@ -627,20 +786,9 @@ export async function handleMarketplaceWalletsPageButton(
 export async function handleMarketplaceModal(
   interaction: ModalSubmitInteraction,
   guildId: string,
-) {
-  try {
-    await processMarketplaceModal(interaction, guildId);
-  } catch (error) {
-    await interaction.reply({
-      content: safeErrorMessage(error),
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-}
-
-async function processMarketplaceModal(
-  interaction: ModalSubmitInteraction,
-  guildId: string,
+  dependencies: {
+    process: (interaction: ModalSubmitInteraction, guildId: string) => Promise<void>;
+  } = { process: processMarketplaceModal },
 ) {
   if (interaction.guildId !== guildId || !interaction.guild) {
     await interaction.reply({
@@ -649,7 +797,23 @@ async function processMarketplaceModal(
     });
     return;
   }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    await dependencies.process(interaction, guildId);
+  } catch (error) {
+    await interaction.editReply({ content: safeErrorMessage(error) });
+  }
+}
 
+async function processMarketplaceModal(
+  interaction: ModalSubmitInteraction,
+  guildId: string,
+) {
+  if (interaction.guildId !== guildId || !interaction.guild) {
+    throw new MarketplaceRequestError(
+      "Marketplace purchases are only available in the configured server.",
+    );
+  }
   const [, , itemIdText, networkText] = interaction.customId.split(":");
   const item = await getMarketplaceItem(guildId, parsePositiveId(itemIdText));
   await assertItemPurchasable(interaction.guild, interaction.user.id, item);
@@ -685,10 +849,9 @@ async function processMarketplaceModal(
     quantity,
     wallet,
   });
-  await interaction.reply({
+  await interaction.editReply({
     embeds: [buildMarketplaceConfirmationEmbed(item, quantity, totalCost)],
     components: buildConfirmPurchaseRows(checkout.id),
-    flags: MessageFlags.Ephemeral,
     allowedMentions: { parse: [] },
   });
 }

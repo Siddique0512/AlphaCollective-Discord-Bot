@@ -6,12 +6,16 @@ import { marketplaceCommand } from "./marketplace-command";
 import {
   canMarketplaceBotAssignRole,
   handleMarketplaceBuyersButton,
+  handleMarketplaceModal,
   handleMarketplaceWalletsPageButton,
   handleMarketplaceWalletsButton,
   hasMarketplaceStaffPermission,
+  logNewMarketplacePurchase,
   marketplaceSetupErrorMessage,
   processMarketplaceRoleRetryBatch,
+  removeExpiredMarketplaceListings,
   refreshMarketplaceListingsOnStartup,
+  sendMarketplacePurchaseEngagementLog,
   updateMarketplaceListingMessage,
 } from "./marketplace-discord";
 import {
@@ -367,6 +371,8 @@ test("Buyers button acknowledges privately and queries ten purchases for its ite
     createdAt: new Date(),
   }];
   const interaction = {
+    guildId: "guild-1",
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
     deferReply: async (payload: unknown) => { deferCalls.push(payload); },
     editReply: async (payload: unknown) => { replyCalls.push(payload); },
   } as unknown as Parameters<typeof handleMarketplaceBuyersButton>[0];
@@ -398,6 +404,176 @@ test("Buyers button acknowledges privately and queries ten purchases for its ite
     "Thebeaksart\n<@123456789012345678> • 75 Alpha$",
   );
   assert.doesNotMatch(JSON.stringify(replyCalls[0]), /wallet|0x[a-f0-9]{40}/i);
+});
+
+test("Buyers button denies nonstaff and wrong-server users before querying buyer records", async () => {
+  let reads = 0;
+  const repliesByGuild: unknown[][] = [];
+  for (const guildId of ["other-guild", "guild-1"]) {
+    const replies: unknown[] = [];
+    repliesByGuild.push(replies);
+    const interaction = {
+      guildId,
+      memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel),
+      deferReply: async (payload: unknown) => { replies.push(payload); },
+      editReply: async (payload: unknown) => { replies.push(payload); },
+    } as unknown as Parameters<typeof handleMarketplaceBuyersButton>[0];
+
+    await handleMarketplaceBuyersButton(interaction, "guild-1", 5, {
+      getItem: async () => { reads++; throw new Error("must not query"); },
+      listBuyers: async () => { reads++; throw new Error("must not query"); },
+    });
+  }
+  assert.equal(reads, 0);
+  assert.match(JSON.stringify(repliesByGuild[0]), /configured server/i);
+  assert.match(JSON.stringify(repliesByGuild[1]), /Only authorized Marketplace staff/i);
+});
+
+test("marketplace modal defers before database work and uses a private error reply", async () => {
+  const replies: unknown[] = [];
+  let deferred = false;
+  const interaction = {
+    guildId: "guild-1",
+    guild: {},
+    deferReply: async (payload: unknown) => {
+      deferred = true;
+      replies.push(payload);
+    },
+    editReply: async (payload: unknown) => { replies.push(payload); },
+    reply: async (payload: unknown) => { replies.push(payload); },
+  } as unknown as Parameters<typeof handleMarketplaceModal>[0];
+
+  await handleMarketplaceModal(interaction, "guild-1", {
+    process: async () => {
+      assert.equal(deferred, true);
+      throw new Error("must not expose private form data");
+    },
+  });
+  assert.deepEqual(replies[0], { flags: MessageFlags.Ephemeral });
+  assert.match(JSON.stringify(replies[1]), /marketplace action failed/i);
+  assert.doesNotMatch(JSON.stringify(replies), /private form data/);
+});
+
+test("purchase engagement log is private from unrelated mentions and skips duplicate confirmations", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const warnings: unknown[] = [];
+  const client = {
+    channels: {
+      fetch: async (channelId: string) => {
+        assert.equal(channelId, "1578721146122149988");
+        return {
+          isSendable: () => true,
+          send: async (payload: Record<string, unknown>) => { sent.push(payload); },
+        };
+      },
+    },
+  } as unknown as Parameters<typeof sendMarketplacePurchaseEngagementLog>[0];
+  const logger = {
+    warn: (...args: unknown[]) => warnings.push(args),
+  } as unknown as Parameters<typeof logNewMarketplacePurchase>[3];
+  const result = {
+    alreadyCompleted: false,
+    item: { name: "Test Item" },
+    purchase: { id: 41, userId: "123456789012345678", totalPrice: 40 },
+  } as unknown as Parameters<typeof logNewMarketplacePurchase>[2];
+
+  assert.equal(await logNewMarketplacePurchase(client, "guild-1", result, logger), true);
+  assert.equal(sent.length, 1);
+  assert.equal(
+    sent[0]?.content,
+    "🛒 <@123456789012345678> redeemed Test Item for 40 Alpha$.",
+  );
+  assert.deepEqual(sent[0]?.allowedMentions, {
+    parse: [],
+    users: ["123456789012345678"],
+    roles: [],
+  });
+  assert.equal(sent[0]?.nonce, "mp-41");
+  assert.equal(sent[0]?.enforceNonce, true);
+
+  assert.equal(
+    await logNewMarketplacePurchase(
+      client,
+      "guild-1",
+      { ...result, alreadyCompleted: true },
+      logger,
+    ),
+    null,
+  );
+  assert.equal(sent.length, 1);
+
+  const failingClient = {
+    channels: {
+      fetch: async () => ({
+        isSendable: () => true,
+        send: async () => { throw new Error("discord unavailable"); },
+      }),
+    },
+  } as unknown as Parameters<typeof sendMarketplacePurchaseEngagementLog>[0];
+  assert.equal(
+    await logNewMarketplacePurchase(failingClient, "guild-1", result, logger),
+    false,
+  );
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(JSON.stringify(warnings), /Test Item|123456789012345678|40/);
+});
+
+test("expired Marketplace listings are deleted and failed deletions remain retryable", async () => {
+  const item = {
+    id: 55,
+    guildId: "guild-1",
+    name: "Expired Item",
+    description: null,
+    price: 5,
+    quantity: 0,
+    awardRoleId: null,
+    chain: null,
+    roleGateId: null,
+    maxPerMember: 1,
+    captchaHash: null,
+    channelId: "market-channel",
+    messageId: "expired-message",
+    status: "disabled",
+    createdBy: "staff",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as NonNullable<
+    Awaited<ReturnType<typeof import("./marketplace-service").listMarketplaceListingsPendingRemoval>>
+  >[number];
+  let deleteAttempts = 0;
+  let clearCalls = 0;
+  const warnings: unknown[] = [];
+  const client = {
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        messages: {
+          fetch: async () => ({
+            delete: async () => {
+              deleteAttempts++;
+              if (deleteAttempts === 1) throw Object.assign(new Error("forbidden"), { code: 50013 });
+            },
+          }),
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof removeExpiredMarketplaceListings>[0];
+  const logger = { warn: (...args: unknown[]) => warnings.push(args) } as unknown as
+    Parameters<typeof removeExpiredMarketplaceListings>[2];
+  const dependencies = {
+    expireDue: async () => [],
+    listPendingRemoval: async () => [item],
+    clearMessage: async () => { clearCalls++; return true; },
+  };
+
+  await removeExpiredMarketplaceListings(client, "guild-1", logger, dependencies);
+  assert.equal(deleteAttempts, 1);
+  assert.equal(clearCalls, 0);
+  assert.equal(warnings.length, 1);
+
+  await removeExpiredMarketplaceListings(client, "guild-1", logger, dependencies);
+  assert.equal(deleteAttempts, 2);
+  assert.equal(clearCalls, 1);
 });
 
 test("Wallets button privately queries only the selected item and does not expose data publicly", async () => {

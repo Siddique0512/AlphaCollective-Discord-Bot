@@ -81,3 +81,22 @@ test("missing Collab tables abort the read-only startup check", async () => {
     assert.equal(database.released, true);
   }
 });
+
+test("missing wallet or Marketplace tables abort the read-only startup check", async () => {
+  for (const table of [
+    "alpha_collect_wallets",
+    "alpha_linked_accounts",
+    "alpha_marketplace_settings",
+    "alpha_marketplace_items",
+    "alpha_marketplace_checkouts",
+    "alpha_marketplace_purchases",
+  ]) {
+    const database = fixture({ missingTable: table });
+    await assert.rejects(
+      inspectProductionDatabase(database, "test-server"),
+      /missing relation/,
+    );
+    assert.equal(database.queries.at(-1), "ROLLBACK");
+    assert.equal(database.released, true);
+  }
+});

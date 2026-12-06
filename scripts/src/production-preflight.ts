@@ -16,6 +16,12 @@ export const criticalFeatureTables = [
   "alpha_auction_announcements",
   "alpha_collab_submissions",
   "alpha_collab_status_history",
+  "alpha_collect_wallets",
+  "alpha_linked_accounts",
+  "alpha_marketplace_settings",
+  "alpha_marketplace_items",
+  "alpha_marketplace_checkouts",
+  "alpha_marketplace_purchases",
 ] as const;
 
 interface InspectionPool {

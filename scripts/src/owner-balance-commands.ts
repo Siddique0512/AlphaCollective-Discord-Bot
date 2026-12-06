@@ -91,8 +91,7 @@ export function isBalanceAdjustmentCommand(
 ) {
   return (
     commandName === "addbalance" ||
-    commandName === "removebalance" ||
-    (commandName === "remove" && subcommand === "balance")
+    commandName === "removebalance"
   );
 }
 
@@ -129,37 +128,6 @@ function makeBalanceAdjustmentCommand(
 }
 
 export function ownerBalanceCommands() {
-  const removeBalanceGroup = new SlashCommandBuilder()
-    .setName("remove")
-    .setDescription("Remove Alpha$ from a server member.")
-    .setDefaultMemberPermissions(staffDefaultMemberPermissions)
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("balance")
-        .setDescription("Remove Alpha$ from a server member.")
-        .addUserOption((option) =>
-          option
-            .setName("member")
-            .setDescription("Server member whose Alpha$ balance to adjust")
-            .setRequired(true),
-        )
-        .addIntegerOption((option) =>
-          option
-            .setName("amount")
-            .setDescription("Positive whole number of Alpha$")
-            .setMinValue(1)
-            .setMaxValue(maxAlphaBalance)
-            .setRequired(true),
-        )
-        .addStringOption((option) =>
-          option
-            .setName("reason")
-            .setDescription("Optional note saved to the transaction history")
-            .setMaxLength(500)
-            .setRequired(false),
-        ),
-    )
-    .toJSON();
   return [
     makeBalanceAdjustmentCommand(
       "addbalance",
@@ -169,28 +137,7 @@ export function ownerBalanceCommands() {
       "removebalance",
       "Remove Alpha$ from a server member (staff only).",
     ),
-    removeBalanceGroup,
   ];
-}
-
-export function mergeRemoveBalanceOptions<T extends {
-  name: string;
-  type: number;
-}>(current: T[] | undefined, balanceOption: T): T[] {
-  const options = current ?? [];
-  const collision = options.find(
-    (option) => option.name === "balance" && option.type !== 1,
-  );
-  if (collision) {
-    throw new Error("The existing /remove balance option conflicts with a command group.");
-  }
-  const index = options.findIndex(
-    (option) => option.name === "balance" && option.type === 1,
-  );
-  if (index < 0) return [...options, balanceOption];
-  return options.map((option, optionIndex) =>
-    optionIndex === index ? balanceOption : option,
-  );
 }
 
 export async function adjustAlphaBalance(input: {

@@ -280,6 +280,7 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
     }
     const notices: string[] = [];
     const dmAttempts: string[] = [];
+    const engagementLogs: Array<Record<string, unknown>> = [];
     let acknowledgments = 0;
     const mock = (action: string, submissionId: number, failView = false) => {
       let deferred = false;
@@ -294,22 +295,52 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
         followUp: async (payload: { content: string }) => { notices.push(payload.content); },
         isFromMessage: () => true,
         fields: { getTextInputValue: () => "Task requirements not met" },
-        client: { users: { fetch: async (userId: string) => ({
-          send: async () => {
-            dmAttempts.push(userId);
-            if (userId === "member-a") throw new Error("test blocked DM");
+         client: {
+          users: { fetch: async (userId: string) => ({
+            send: async () => {
+              dmAttempts.push(userId);
+              if (userId === "member-a") throw new Error("test blocked DM");
+            },
+          }) },
+          channels: {
+            fetch: async (channelId: string) => {
+              assert.equal(channelId, "1578721146122149988");
+              return {
+                isSendable: () => true,
+                send: async (payload: Record<string, unknown>) => {
+                  engagementLogs.push(payload);
+                },
+              };
+            },
           },
-        }) } },
+        },
       };
     };
     const logger = pino({ enabled: false });
     await handleRaidDecisionButton(mock("approve", submissions[0]!.id) as unknown as ButtonInteraction, guildId, logger);
     await handleRaidRejectModal(mock("reject-reason", submissions[1]!.id, true) as unknown as ModalSubmitInteraction, guildId, logger);
     await handleRaidDecisionButton(mock("approve", submissions[0]!.id) as unknown as ButtonInteraction, guildId, logger);
-    assert.equal(acknowledgments, 3);
+    await handleRaidDecisionButton(mock("approve", 999_999) as unknown as ButtonInteraction, guildId, logger);
+    assert.equal(acknowledgments, 4);
     assert.deepEqual(dmAttempts, ["member-a", "member-b"]);
     assert.ok(notices.some((notice) => /DM is blocked/.test(notice)));
     assert.ok(notices.some((notice) => /already been reviewed/.test(notice)));
+    assert.equal(engagementLogs.length, 2);
+    assert.equal(
+      engagementLogs[0]?.content,
+      `✓ <@member-a> earned ${raid.reward} Alpha for New Raid\n\n(comment link: ${submissions[0]!.proofUrl})`,
+    );
+    assert.equal(
+      engagementLogs[1]?.content,
+      `✓ <@member-b> your raid has been rejected\n\nReason: Task requirements not met\n\n(comment link: ${submissions[1]!.proofUrl})`,
+    );
+    assert.deepEqual(engagementLogs[0]?.allowedMentions, {
+      parse: [],
+      users: ["member-a"],
+      roles: [],
+    });
+    assert.equal(engagementLogs[0]?.nonce, `rd-a-${submissions[0]!.id}`);
+    assert.equal(engagementLogs[1]?.nonce, `rd-r-${submissions[1]!.id}`);
     const entries = (await listRaidEntries(guildId, raid.id, 0)).entries;
     const status = (userId: string) => entries.find((entry) => entry.userId === userId)?.status;
     assert.equal(status("member-a"), "reward_paid");

@@ -48,6 +48,8 @@ import {
   raidButtonPrefix,
 } from "./raid-view";
 
+const raidEngagementLogsChannelId = "1578721146122149988";
+
 export async function registerRaidCommand(
   token: string,
   clientId: string,
@@ -89,6 +91,48 @@ async function refreshRaidAnnouncement(
     await message.edit(buildActiveRaidsMessage([raid]));
   } catch (error) {
     logger.warn({ err: error, guildId, raidId }, "Could not refresh raid announcement.");
+  }
+}
+
+async function sendRaidDecisionEngagementLog(
+  client: Pick<Client, "channels">,
+  input: {
+    decision: "approved" | "rejected";
+    guildId: string;
+    submissionId: number;
+    userId: string;
+    commentUrl: string | null;
+    amount?: number;
+    reason?: string;
+  },
+  logger: Logger,
+) {
+  const commentLink = input.commentUrl ?? "Not provided";
+  const content = input.decision === "approved"
+    ? `✓ <@${input.userId}> earned ${input.amount ?? 0} Alpha for New Raid\n\n(comment link: ${commentLink})`
+    : `✓ <@${input.userId}> your raid has been rejected\n\nReason: ${input.reason ?? "Rejected by staff."}\n\n(comment link: ${commentLink})`;
+  try {
+    const channel = await client.channels.fetch(raidEngagementLogsChannelId);
+    if (!channel?.isSendable()) {
+      throw new Error("Raid engagement log channel is unavailable.");
+    }
+    await channel.send({
+      content,
+      allowedMentions: { parse: [], users: [input.userId], roles: [] },
+      nonce: `rd-${input.decision === "approved" ? "a" : "r"}-${input.submissionId}`,
+      enforceNonce: true,
+    });
+    return true;
+  } catch {
+    logger.warn(
+      {
+        guildId: input.guildId,
+        submissionId: input.submissionId,
+        decision: input.decision,
+      },
+      "A raid decision was saved, but its engagement log could not be delivered.",
+    );
+    return false;
   }
 }
 
@@ -549,6 +593,19 @@ export async function handleRaidDecisionButton(
       return;
     }
 
+    const engagementLogDelivered = await sendRaidDecisionEngagementLog(
+      interaction.client,
+      {
+        decision: "approved",
+        guildId,
+        submissionId: payment.submission.id,
+        userId: payment.submission.userId,
+        amount: payment.amount,
+        commentUrl: payment.submission.proofUrl,
+      },
+      logger,
+    );
+
     let dmDelivered = true;
     try {
       const user = await interaction.client.users.fetch(payment.submission.userId);
@@ -623,7 +680,11 @@ export async function handleRaidDecisionButton(
         dmDelivered
           ? "A confirmation DM was sent."
           : "The reward was paid, but the member's DM is blocked or unavailable."
-      } ${roleStatus}`;
+      } ${roleStatus}${
+        engagementLogDelivered
+          ? ""
+          : " The engagement log could not be sent; check the configured log channel and bot permissions."
+      }`;
     if (privateSource) {
       await interaction.followUp({
         content: resultMessage,
@@ -675,6 +736,18 @@ export async function handleRaidRejectModal(
       reason,
       decision.raidId,
     );
+    const engagementLogDelivered = await sendRaidDecisionEngagementLog(
+      interaction.client,
+      {
+        decision: "rejected",
+        guildId,
+        submissionId: submission.id,
+        userId: submission.userId,
+        reason: submission.reviewReason ?? (reason || "Rejected by staff."),
+        commentUrl: submission.proofUrl,
+      },
+      logger,
+    );
     if (privateSource) {
       try {
         const raid = await getRaid(guildId, decision.raidId);
@@ -714,6 +787,10 @@ export async function handleRaidRejectModal(
         dmDelivered
           ? "A rejection DM was sent."
           : "The decision was saved, but the member's DM is blocked or unavailable."
+      }${
+        engagementLogDelivered
+          ? ""
+          : " The engagement log could not be sent; check the configured log channel and bot permissions."
       }`;
     if (privateSource) {
       await interaction.followUp({ content: resultMessage, flags: MessageFlags.Ephemeral });

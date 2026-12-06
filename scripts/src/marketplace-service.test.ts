@@ -10,14 +10,18 @@ import {
   confirmMarketplaceCheckout,
   createMarketplaceCheckout,
   createMarketplaceItem,
+  clearMarketplaceListingMessage,
   expireMarketplaceCheckouts,
+  expireSoldOutMarketplaceItems,
   getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
   getMarketplaceSettings,
   getMarketplacePurchaseWallet,
   listMarketplaceItemBuyers,
   listMarketplaceItemWallets,
+  listMarketplaceListingsPendingRemoval,
   listMarketplaceRoleRetries,
+  marketplaceSoldOutRetentionMs,
   setMarketplaceRoleStatus,
   saveMarketplaceSettings,
 } from "./marketplace-service";
@@ -389,6 +393,66 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       assert.equal(expiredCount, 1);
       assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.status, "expired");
       assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.wallet_ciphertext, null);
+    });
+
+    await t.test("sold-out listings expire after 24 hours without deleting purchase history", async () => {
+      await reset();
+      await seedBalance("buyer", 100);
+      const item = await addItem({ quantity: 1 });
+      const soldOutAt = new Date(Date.now() + 60_000);
+      const pending = await checkout(item.id, "buyer", 1, 0, soldOutAt);
+      const result = await confirm(pending.id, "buyer", 0, soldOutAt);
+      assert.equal(result.item.status, "sold_out");
+      assert.equal(result.item.updatedAt.getTime(), soldOutAt.getTime());
+
+      const justBeforeExpiry = new Date(
+        soldOutAt.getTime() + marketplaceSoldOutRetentionMs - 1,
+      );
+      assert.equal(
+        (await expireSoldOutMarketplaceItems(
+          justBeforeExpiry,
+          databases[0]!,
+          "isolated-market",
+        )).length,
+        0,
+      );
+
+      const expiryTime = new Date(
+        soldOutAt.getTime() + marketplaceSoldOutRetentionMs,
+      );
+      const expired = await expireSoldOutMarketplaceItems(
+        expiryTime,
+        databases[0]!,
+        "isolated-market",
+      );
+      assert.equal(expired.length, 1);
+      assert.equal(expired[0]?.status, "disabled");
+      assert.equal(expired[0]?.messageId, `message-${item.id}`);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+      assert.equal((await rows("alpha_balance_transactions")).length, 1);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+
+      const pendingRemoval = await listMarketplaceListingsPendingRemoval(
+        "isolated-market",
+        databases[0]!,
+      );
+      assert.deepEqual(pendingRemoval.map(({ id }) => id), [item.id]);
+      assert.equal(
+        await clearMarketplaceListingMessage(
+          "isolated-market",
+          item.id,
+          `message-${item.id}`,
+          databases[0]!,
+        ),
+        true,
+      );
+      assert.equal(
+        (await listMarketplaceListingsPendingRemoval(
+          "isolated-market",
+          databases[0]!,
+        )).length,
+        0,
+      );
     });
   } finally {
     for (const connection of clients) {
