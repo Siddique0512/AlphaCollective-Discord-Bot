@@ -16,7 +16,6 @@ import {
   handleOwnerBalanceCommand,
   isBalanceAdjustmentCommand,
   isBalanceCommandOwner,
-  mergeRemoveBalanceOptions,
   maxAlphaBalance,
   ownerBalanceCommands,
 } from "./owner-balance-commands";
@@ -41,7 +40,6 @@ test("staff balance slash commands require a member and positive integer amount"
   assert.deepEqual(commands.map((command) => command.name), [
     "addbalance",
     "removebalance",
-    "remove",
   ]);
 
   for (const command of commands.slice(0, 2)) {
@@ -60,39 +58,12 @@ test("staff balance slash commands require a member and positive integer amount"
     );
   }
 
-  const removeBalance = commands[2]!;
-  assert.equal(removeBalance.default_member_permissions, String(staffDefaultMemberPermissions));
-  const balanceSubcommand = removeBalance.options.find(
-    (option) => (option as { name?: string }).name === "balance",
-  ) as { options?: Array<{ name: string; required?: boolean }> } | undefined;
-  assert.ok(balanceSubcommand);
-  assert.deepEqual(
-    balanceSubcommand.options?.map(({ name, required }) => [name, required]),
-    [["member", true], ["amount", true], ["reason", false]],
-  );
-});
-
-test("restoring /remove balance preserves any unrelated /remove subcommands", () => {
-  const balance = { name: "balance", type: 1, description: "restored" };
-  const other = { name: "other", type: 1, description: "unrelated" };
-  assert.deepEqual(
-    mergeRemoveBalanceOptions([other, { ...balance, description: "old" }], balance),
-    [other, balance],
-  );
-  assert.deepEqual(mergeRemoveBalanceOptions([other], balance), [other, balance]);
-  assert.throws(
-    () => mergeRemoveBalanceOptions(
-      [{ name: "balance", type: 2, description: "wrong command type" }],
-      balance,
-    ),
-    /conflicts/,
-  );
 });
 
 test("balance command routing does not capture unrelated /remove subcommands", () => {
   assert.equal(isBalanceAdjustmentCommand("addbalance"), true);
   assert.equal(isBalanceAdjustmentCommand("removebalance"), true);
-  assert.equal(isBalanceAdjustmentCommand("remove", "balance"), true);
+  assert.equal(isBalanceAdjustmentCommand("remove", "balance"), false);
   assert.equal(isBalanceAdjustmentCommand("remove", "other"), false);
   assert.equal(isBalanceAdjustmentCommand("collect", "wallet"), false);
 });
@@ -125,12 +96,12 @@ test("only staff permissions can execute balance adjustment commands", async () 
   assert.equal(staff.memberPermissions.has(PermissionFlagsBits.ManageMessages), true);
 });
 
-test("/remove balance reuses the existing atomic removal handler", async () => {
+test("/removebalance uses the existing atomic removal handler", async () => {
   const replies: unknown[] = [];
   let direction = "";
   const interaction = {
     guildId: "guild",
-    commandName: "remove",
+    commandName: "removebalance",
     user: { id: "staff" },
     memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
     guild: { members: { async fetch() { return { id: "recipient" }; } } },

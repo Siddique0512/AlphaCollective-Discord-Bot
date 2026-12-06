@@ -40,7 +40,6 @@ import {
   getConfiguredBotOwnerId,
   handleOwnerBalanceCommand,
   isBalanceAdjustmentCommand,
-  mergeRemoveBalanceOptions,
   ownerBalanceCommands,
 } from "./owner-balance-commands";
 import {
@@ -260,20 +259,6 @@ async function registerOwnerBalanceCommands() {
     const existingCommand = commands.find(
       (command) => command.name === body.name,
     );
-    let bodyToRegister = body;
-    if (body.name === "remove" && existingCommand) {
-      const balanceOption = body.options?.[0];
-      if (!balanceOption) {
-        throw new Error("The /remove balance command definition is missing.");
-      }
-      bodyToRegister = {
-        ...body,
-        options: mergeRemoveBalanceOptions(
-          existingCommand.options,
-          balanceOption,
-        ),
-      };
-    }
     if (existingCommand) {
       await rest.patch(
         Routes.applicationGuildCommand(
@@ -281,10 +266,10 @@ async function registerOwnerBalanceCommands() {
           guildId,
           existingCommand.id,
         ),
-        { body: bodyToRegister },
+        { body },
       );
     } else {
-      await rest.post(collectionRoute, { body: bodyToRegister });
+      await rest.post(collectionRoute, { body });
     }
     logger.info({ guildId, commandName: body.name }, "Registered staff-only balance command.");
   }
