@@ -116,6 +116,8 @@ import {
   collabSubmissionChannelEnv,
   isValidCollabChannelId,
 } from "./collab-domain";
+import { handleWalletsCommand, registerWalletsCommand } from "./wallets-command";
+import { PostgresWalletsStore } from "./wallets-store";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -560,6 +562,21 @@ async function main() {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "wallets"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleWalletsCommand(
+          interaction,
+          client,
+          guildId,
+          new PostgresWalletsStore(pool),
+        ),
+      );
+      return;
+    }
+
     if (
       interaction.isChatInputCommand() &&
       interaction.commandName === "submitcollab"
@@ -1024,6 +1041,15 @@ async function main() {
     logger.error(
       { err: error, guildId },
       "Could not register Collab commands; existing command definitions were preserved.",
+    );
+  }
+  try {
+    await registerWalletsCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the /wallets command.");
+  } catch {
+    logger.error(
+      { guildId },
+      "Could not register /wallets; existing command definitions were preserved.",
     );
   }
   try {
