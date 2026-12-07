@@ -64,6 +64,14 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       `"${schema}".`,
     );
     await control.query(isolatedMigration);
+    const walletFreeMigration = await readFile(
+      new URL("../../docs/sql/alpha-marketplace-wallet-free-checkouts.sql", import.meta.url),
+      "utf8",
+    );
+    await control.query(walletFreeMigration.replaceAll(
+      "public.",
+      `"${schema}".`,
+    ));
 
     const tables = [
       "alpha_marketplace_settings",
@@ -158,6 +166,54 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
         now,
       });
 
+    await t.test("wallet-free checkout charges only on confirmation and stays idempotent", async () => {
+      await reset();
+      await seedBalance("wallet-free-buyer", 100);
+      const item = await addItem({ quantity: 2 });
+      const pending = await createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId: item.id,
+        userId: "wallet-free-buyer",
+        quantity: 1,
+        database: databases[0]!,
+      });
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 100);
+      const checkoutRow = (await rows("alpha_marketplace_checkouts"))[0];
+      assert.equal(checkoutRow?.wallet_network, null);
+      assert.equal(checkoutRow?.wallet_ciphertext, null);
+
+      const first = await confirm(pending.id, "wallet-free-buyer");
+      assert.equal(first.purchase.totalPrice, 10);
+      assert.equal(first.purchase.walletNetwork, null);
+      assert.equal(first.purchase.walletCiphertext, null);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+      assert.equal((await rows("alpha_balance_transactions")).length, 1);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+      assert.equal((await rows("alpha_marketplace_items"))[0]?.quantity, 1);
+      assert.deepEqual(
+        await listMarketplaceItemBuyers("isolated-market", item.id, 10, databases[0]!),
+        [{
+          userId: "wallet-free-buyer",
+          totalPrice: 10,
+          createdAt: first.purchase.createdAt,
+        }],
+      );
+      assert.deepEqual(
+        await listMarketplaceItemWallets("isolated-market", item.id, databases[0]!),
+        [],
+      );
+      await assert.rejects(
+        getMarketplacePurchaseWallet("isolated-market", first.purchase.id, databases[0]!),
+        /No wallet was submitted/,
+      );
+
+      const repeated = await confirm(pending.id, "wallet-free-buyer", 1);
+      assert.equal(repeated.alreadyCompleted, true);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+      assert.equal((await rows("alpha_balance_transactions")).length, 1);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+    });
+
     await t.test("a purchase debits Alpha$, journals once, stores an encrypted wallet, and survives duplicate confirm", async () => {
       await reset();
       await seedBalance("buyer", 100);
@@ -240,6 +296,24 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       assert.equal((await rows("alpha_marketplace_items"))[0]?.quantity, 3);
       assert.equal((await rows("alpha_marketplace_purchases")).length, 0);
 
+      await seedBalance("poor-wallet-free", 5);
+      const walletFreeCheckout = await createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId: item.id,
+        userId: "poor-wallet-free",
+        quantity: 1,
+        database: databases[0]!,
+      });
+      await assert.rejects(
+        confirm(walletFreeCheckout.id, "poor-wallet-free"),
+        /Insufficient available Alpha/,
+      );
+      assert.equal(
+        (await rows("alpha_balances")).find((row) => row.user_id === "poor-wallet-free")?.balance,
+        5,
+      );
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 0);
+
       await seedBalance("buyer", 100);
       const checkoutB = await checkout(item.id, "buyer");
       await control.query(
@@ -274,8 +348,20 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       await seedBalance("buyer-a", 100);
       await seedBalance("buyer-b", 100);
       const oneUnit = await addItem({ quantity: 1, maxPerMember: 5 });
-      const checkoutA = await checkout(oneUnit.id, "buyer-a", 1, 0);
-      const checkoutB = await checkout(oneUnit.id, "buyer-b", 1, 1);
+      const checkoutA = await createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId: oneUnit.id,
+        userId: "buyer-a",
+        quantity: 1,
+        database: databases[0]!,
+      });
+      const checkoutB = await createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId: oneUnit.id,
+        userId: "buyer-b",
+        quantity: 1,
+        database: databases[1]!,
+      });
       const outcomes = await Promise.allSettled([
         confirm(checkoutA.id, "buyer-a", 0),
         confirm(checkoutB.id, "buyer-b", 1),

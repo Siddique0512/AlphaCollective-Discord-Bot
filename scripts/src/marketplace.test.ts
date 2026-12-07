@@ -6,13 +6,16 @@ import { marketplaceCommand } from "./marketplace-command";
 import {
   canMarketplaceBotAssignRole,
   handleMarketplaceBuyersButton,
+  handleMarketplaceItemSelect,
   handleMarketplaceModal,
-  handleMarketplaceWalletsPageButton,
   handleMarketplaceWalletsButton,
+  handleMarketplaceWalletsPageButton,
   hasMarketplaceStaffPermission,
   logNewMarketplacePurchase,
   marketplaceSetupErrorMessage,
+  parseMarketplaceDropdownValue,
   processMarketplaceRoleRetryBatch,
+  routeMarketplaceItemsSelect,
   removeExpiredMarketplaceListings,
   refreshMarketplaceListingsOnStartup,
   sendMarketplacePurchaseEngagementLog,
@@ -32,7 +35,145 @@ import {
   buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletsReply,
   formatMarketplaceBuyers,
+  marketplaceItemsSelectId,
 } from "./marketplace-view";
+
+test("live marketplace dropdown uses the exact custom ID and item value format", () => {
+  assert.equal(marketplaceItemsSelectId, "alpha-marketplace:items");
+  assert.equal(parseMarketplaceDropdownValue(["item:2147483647"]), 2_147_483_647);
+  assert.throws(() => parseMarketplaceDropdownValue(["2147483647"]), /marketplace item/i);
+  assert.throws(() => parseMarketplaceDropdownValue(["item:0"]), /marketplace item/i);
+  assert.throws(() => parseMarketplaceDropdownValue(["item:1", "item:2"]), /one valid/i);
+
+  const routeSelect = (customId: string) => {
+    let routed = false;
+    const wasRouted = routeMarketplaceItemsSelect({
+      customId,
+      isStringSelectMenu: () => true,
+    } as never, () => {
+      routed = true;
+    });
+    assert.equal(routed, wasRouted);
+    return wasRouted;
+  };
+  assert.equal(routeSelect("alpha-marketplace:items"), true);
+  assert.equal(routeSelect("alpha-marketplace:items-old"), false);
+});
+
+test("marketplace router privately defers the posted dropdown and presents current item confirmation", async () => {
+  const calls: Array<{ method: string; payload?: any }> = [];
+  let deferred = false;
+  const item = {
+    id: 2_147_483_647,
+    guildId: "guild",
+    name: "Current Item",
+    description: "Current item details",
+    price: 40,
+    quantity: 3,
+    awardRoleId: null,
+    chain: null,
+    roleGateId: null,
+    maxPerMember: 2,
+    captchaHash: null,
+    channelId: "channel",
+    messageId: "message",
+    status: "active",
+    createdBy: "staff",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as const;
+  const interaction = {
+    customId: "alpha-marketplace:items",
+    values: ["item:2147483647"],
+    guildId: "guild",
+    guild: { members: { fetch: async () => { throw new Error("No role gate expected"); } } },
+    user: { id: "buyer" },
+    get deferred() { return deferred; },
+    async deferReply(payload: unknown) {
+      calls.push({ method: "deferReply", payload });
+      deferred = true;
+    },
+    async editReply(payload: unknown) {
+      calls.push({ method: "editReply", payload });
+    },
+  };
+  let checkoutInput: unknown;
+  await handleMarketplaceItemSelect(interaction as never, "guild", {
+    async getItem(guildId, itemId) {
+      assert.equal(guildId, "guild");
+      assert.equal(itemId, 2_147_483_647);
+      return item as never;
+    },
+    async createCheckout(input) {
+      checkoutInput = input;
+      return { id: "checkout-id", expiresAt: new Date(Date.now() + 60_000) };
+    },
+  });
+
+  assert.equal(calls[0]?.method, "deferReply");
+  assert.equal(calls[0]?.payload.flags, MessageFlags.Ephemeral);
+  assert.deepEqual(checkoutInput, {
+    guildId: "guild",
+    itemId: 2_147_483_647,
+    userId: "buyer",
+    quantity: 1,
+  });
+  const reply = calls.find((call) => call.method === "editReply")?.payload;
+  const confirmationEmbed = reply.embeds[0].toJSON();
+  assert.equal(confirmationEmbed.title, "Confirm Current Item");
+  assert.match(confirmationEmbed.description, /Current item details/);
+  assert.match(confirmationEmbed.description, /40 Alpha\$/);
+  const buttons = reply.components[0].toJSON().components;
+  assert.deepEqual(buttons.map((button: any) => button.label), ["Confirm Purchase", "Cancel"]);
+  assert.equal(buttons[0].custom_id, "alpha-marketplace:confirm:checkout-id");
+  assert.equal(buttons[1].custom_id, "alpha-marketplace:cancel:checkout-id");
+});
+
+test("marketplace dropdown privately rejects missing and sold-out items without creating checkout", async () => {
+  const item = {
+    id: 7,
+    guildId: "guild",
+    name: "Unavailable",
+    description: null,
+    price: 10,
+    quantity: 0,
+    awardRoleId: null,
+    chain: null,
+    roleGateId: null,
+    maxPerMember: 1,
+    captchaHash: null,
+    channelId: "channel",
+    messageId: "message",
+    status: "sold_out",
+    createdBy: "staff",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as const;
+  for (const currentItem of [item, undefined]) {
+    const calls: Array<{ method: string; payload?: any }> = [];
+    let created = false;
+    const interaction = {
+      customId: marketplaceItemsSelectId,
+      values: ["item:7"],
+      guildId: "guild",
+      guild: { members: { fetch: async () => { throw new Error("No role gate expected"); } } },
+      user: { id: "buyer" },
+      async deferReply(payload: unknown) { calls.push({ method: "deferReply", payload }); },
+      async editReply(payload: unknown) { calls.push({ method: "editReply", payload }); },
+    };
+    await handleMarketplaceItemSelect(interaction as never, "guild", {
+      async getItem() { return currentItem as never; },
+      async createCheckout() {
+        created = true;
+        return { id: "unexpected", expiresAt: new Date() };
+      },
+    });
+    assert.equal(calls[0]?.method, "deferReply");
+    assert.equal(calls[0]?.payload.flags, MessageFlags.Ephemeral);
+    assert.match(calls.at(-1)?.payload.content, /unavailable or sold out|not found/i);
+    assert.equal(created, false);
+  }
+});
 
 test("marketplace item fields reject invalid price, quantity, and limits", () => {
   const base = {

@@ -321,7 +321,7 @@ export async function createMarketplaceCheckout(input: {
   itemId: number;
   userId: string;
   quantity: number;
-  wallet: AuctionWallet;
+  wallet?: AuctionWallet;
   database?: MarketplaceDatabase;
   now?: Date;
 }) {
@@ -330,8 +330,12 @@ export async function createMarketplaceCheckout(input: {
     throw new MarketplaceError("Purchase quantity must be a positive whole number.");
   }
   const id = randomUUID();
-  const context = marketplaceWalletContext(input.guildId, id, input.userId);
-  const walletCiphertext = encryptAuctionWallet(input.wallet, context);
+  const walletCiphertext = input.wallet
+    ? encryptAuctionWallet(
+        input.wallet,
+        marketplaceWalletContext(input.guildId, id, input.userId),
+      )
+    : null;
   const now = input.now ?? new Date();
   await expireMarketplaceCheckouts(now, database, input.guildId);
   const expiresAt = new Date(now.getTime() + checkoutLifetimeMs);
@@ -343,7 +347,7 @@ export async function createMarketplaceCheckout(input: {
       itemId: input.itemId,
       userId: input.userId,
       quantity: input.quantity,
-      walletNetwork: input.wallet.network,
+      walletNetwork: input.wallet?.network ?? null,
       walletCiphertext,
       status: "pending",
       createdAt: now,
@@ -434,6 +438,12 @@ export async function confirmMarketplaceCheckout(input: {
     }
     if (checkout.status !== "pending") {
       throw new MarketplaceError("This checkout is no longer pending.");
+    }
+    if (
+      (checkout.walletNetwork === null) !==
+      (checkout.walletCiphertext === null)
+    ) {
+      throw new MarketplaceError("Checkout wallet data is incomplete.");
     }
     if (checkout.expiresAt.getTime() <= now.getTime()) {
       await tx
@@ -531,9 +541,6 @@ export async function confirmMarketplaceCheckout(input: {
       .returning();
     if (!updatedItem) throw new MarketplaceError("Item stock could not be updated.");
 
-    if (!checkout.walletCiphertext) {
-      throw new MarketplaceError("Secure wallet data is missing; no purchase was completed.");
-    }
     const [purchase] = await tx
       .insert(alphaMarketplacePurchasesTable)
       .values({
@@ -650,6 +657,7 @@ export async function listMarketplaceItemWallets(
       and(
         eq(alphaMarketplacePurchasesTable.guildId, guildId),
         eq(alphaMarketplacePurchasesTable.itemId, itemId),
+        isNotNull(alphaMarketplacePurchasesTable.walletCiphertext),
       ),
     )
     .orderBy(
@@ -658,6 +666,9 @@ export async function listMarketplaceItemWallets(
     );
 
   return purchases.map((purchase) => {
+    if (!purchase.walletCiphertext) {
+      throw new MarketplaceError("A wallet listing is missing stored wallet data.");
+    }
     const wallet = decryptAuctionWallet(
       purchase.walletCiphertext,
       marketplaceWalletContext(guildId, purchase.checkoutId, purchase.userId),
@@ -734,6 +745,9 @@ export async function getMarketplacePurchaseWallet(
 ) {
   const purchase = await getMarketplacePurchase(guildId, purchaseId, database);
   if (!purchase) throw new MarketplaceError("Marketplace purchase was not found.");
+  if (!purchase.walletCiphertext || !purchase.walletNetwork) {
+    throw new MarketplaceError("No wallet was submitted for this purchase.");
+  }
   const context = marketplaceWalletContext(
     purchase.guildId,
     purchase.checkoutId,

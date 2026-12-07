@@ -82,7 +82,7 @@ export const alphaMarketplaceCheckoutsTable = pgTable(
       .references(() => alphaMarketplaceItemsTable.id, { onDelete: "restrict" }),
     userId: text("user_id").notNull(),
     quantity: integer("quantity").notNull(),
-    walletNetwork: text("wallet_network").notNull(),
+    walletNetwork: text("wallet_network"),
     walletCiphertext: text("wallet_ciphertext"),
     status: text("status").notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -102,7 +102,7 @@ export const alphaMarketplaceCheckoutsTable = pgTable(
     ),
     check(
       "alpha_marketplace_checkouts_valid_network",
-      sql`${table.walletNetwork} IN ('evm', 'solana', 'btc')`,
+      sql`${table.walletNetwork} IS NULL OR ${table.walletNetwork} IN ('evm', 'solana', 'btc')`,
     ),
     check(
       "alpha_marketplace_checkouts_valid_status",
@@ -128,8 +128,8 @@ export const alphaMarketplacePurchasesTable = pgTable(
     quantity: integer("quantity").notNull(),
     unitPrice: integer("unit_price").notNull(),
     totalPrice: integer("total_price").notNull(),
-    walletNetwork: text("wallet_network").notNull(),
-    walletCiphertext: text("wallet_ciphertext").notNull(),
+    walletNetwork: text("wallet_network"),
+    walletCiphertext: text("wallet_ciphertext"),
     awardRoleId: text("award_role_id"),
     roleStatus: text("role_status").notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -153,7 +153,7 @@ export const alphaMarketplacePurchasesTable = pgTable(
     ),
     check(
       "alpha_marketplace_purchases_valid_network",
-      sql`${table.walletNetwork} IN ('evm', 'solana', 'btc')`,
+      sql`${table.walletNetwork} IS NULL OR ${table.walletNetwork} IN ('evm', 'solana', 'btc')`,
     ),
     check(
       "alpha_marketplace_purchases_valid_role_status",

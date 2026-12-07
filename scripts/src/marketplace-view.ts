@@ -20,6 +20,7 @@ type MarketplaceBuyerWallet = Awaited<
 >[number];
 
 export const marketplaceButtonPrefix = "alpha-marketplace";
+export const marketplaceItemsSelectId = `${marketplaceButtonPrefix}:items`;
 const marketplaceWalletsPageSize = 10;
 
 export function buildMarketplaceHeaderEmbed() {
@@ -232,6 +233,23 @@ export function buildMarketplaceConfirmationEmbed(
         "Confirm to complete the purchase. Your wallet address remains private.",
       ].join("\n"),
     )
+    .setFooter({ text: "AlphaCollective Marketplace" });
+}
+
+export function buildMarketplaceItemsConfirmationEmbed(
+  item: AlphaMarketplaceItem,
+) {
+  const details = [
+    item.description,
+    `**Price**\n${item.price.toLocaleString()} Alpha$`,
+    item.quantity === null
+      ? "**Availability**\nUnlimited stock"
+      : `**Availability**\n${item.quantity.toLocaleString()} available`,
+  ].filter((value): value is string => Boolean(value));
+  return new EmbedBuilder()
+    .setColor(0x111111)
+    .setTitle(`Confirm ${escapeMarkdown(item.name)}`)
+    .setDescription(details.join("\n\n"))
     .setFooter({ text: "AlphaCollective Marketplace" });
 }
 

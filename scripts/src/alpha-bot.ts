@@ -79,10 +79,12 @@ import {
   registerRaidsLeaderboardCommand,
 } from "./raids-leaderboard";
 import {
+  handleMarketplaceItemSelect,
   handleMarketplaceButton,
   handleMarketplaceCommand,
   handleMarketplaceModal,
   marketplaceButtonPrefix,
+  routeMarketplaceItemsSelect,
   registerMarketplaceCommand,
   startMarketplaceMaintenance,
 } from "./marketplace-discord";
@@ -790,6 +792,18 @@ async function main() {
     ) {
       dispatchInteraction(interaction, () =>
         handleMarketplaceCommand(interaction, client, guildId, logger));
+      return;
+    }
+
+    if (routeMarketplaceItemsSelect(interaction, (selection) => {
+      dispatchInteraction(selection, async () => {
+        try {
+          await handleMarketplaceItemSelect(selection, guildId);
+        } finally {
+          wakeMarketplaceMaintenance();
+        }
+      });
+    })) {
       return;
     }
 

@@ -9,9 +9,11 @@ import {
   type ChatInputCommandInteraction,
   type Client,
   type Guild,
+  type Interaction,
   type ModalSubmitInteraction,
   type Message,
   type PermissionsBitField,
+  type StringSelectMenuInteraction,
 } from "discord.js";
 import type {
   AlphaMarketplaceItem,
@@ -50,6 +52,7 @@ import {
   buildConfirmPurchaseRows,
   buildMarketplaceConfirmationEmbed,
   buildMarketplaceHeaderEmbed,
+  buildMarketplaceItemsConfirmationEmbed,
   buildMarketplaceItemComponents,
   buildMarketplaceItemEmbed,
   buildMarketplacePurchaseModal,
@@ -57,6 +60,7 @@ import {
   buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletsReply,
   marketplaceButtonPrefix,
+  marketplaceItemsSelectId,
 } from "./marketplace-view";
 import { marketplaceCommand } from "./marketplace-command";
 import {
@@ -90,6 +94,22 @@ export async function registerMarketplaceCommand(
 }
 
 export { marketplaceButtonPrefix };
+
+export function isMarketplaceItemsSelectInteraction(
+  interaction: Interaction,
+): interaction is StringSelectMenuInteraction {
+  return interaction.isStringSelectMenu() &&
+    interaction.customId === marketplaceItemsSelectId;
+}
+
+export function routeMarketplaceItemsSelect(
+  interaction: Interaction,
+  handle: (interaction: StringSelectMenuInteraction) => void,
+) {
+  if (!isMarketplaceItemsSelectInteraction(interaction)) return false;
+  handle(interaction);
+  return true;
+}
 
 export const marketplaceMaintenanceIntervalMs = 5 * 60 * 1000;
 
@@ -541,6 +561,57 @@ export async function handleMarketplaceButton(
       content: cancelled ? "Checkout cancelled. No Alpha$ was charged." : "This checkout is no longer available.",
       embeds: [],
       components: [],
+    });
+  }
+}
+
+export async function handleMarketplaceItemSelect(
+  interaction: StringSelectMenuInteraction,
+  guildId: string,
+  dependencies: {
+    getItem: (
+      guildId: string,
+      itemId: number,
+    ) => ReturnType<typeof getMarketplaceItem>;
+    createCheckout: (input: {
+      guildId: string;
+      itemId: number;
+      userId: string;
+      quantity: number;
+    }) => ReturnType<typeof createMarketplaceCheckout>;
+  } = {
+    getItem: getMarketplaceItem,
+    createCheckout: createMarketplaceCheckout,
+  },
+) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    if (interaction.guildId !== guildId || !interaction.guild) {
+      throw new MarketplaceRequestError(
+        "Marketplace purchases are only available in the configured server.",
+      );
+    }
+    const itemId = parseMarketplaceDropdownValue(interaction.values);
+    const item = await dependencies.getItem(guildId, itemId);
+    await assertItemPurchasable(interaction.guild, interaction.user.id, item);
+
+    const checkout = await dependencies.createCheckout({
+      guildId,
+      itemId: item.id,
+      userId: interaction.user.id,
+      quantity: 1,
+    });
+    await interaction.editReply({
+      embeds: [buildMarketplaceItemsConfirmationEmbed(item)],
+      components: buildConfirmPurchaseRows(checkout.id),
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    await interaction.editReply({
+      content: safeErrorMessage(error),
+      embeds: [],
+      components: [],
+      allowedMentions: { parse: [] },
     });
   }
 }
@@ -1203,6 +1274,17 @@ function parsePositiveId(value: string | undefined) {
     throw new MarketplaceRequestError("Marketplace item ID is invalid.");
   }
   return parsed;
+}
+
+export function parseMarketplaceDropdownValue(values: readonly string[]) {
+  if (values.length !== 1 || !/^item:\d{1,10}$/.test(values[0] ?? "")) {
+    throw new MarketplaceRequestError("Choose one valid marketplace item.");
+  }
+  const itemId = parsePositiveId(values[0]?.slice("item:".length));
+  if (itemId > 2_147_483_647) {
+    throw new MarketplaceRequestError("Marketplace item ID is invalid.");
+  }
+  return itemId;
 }
 
 function parseCheckoutId(value: string | undefined) {

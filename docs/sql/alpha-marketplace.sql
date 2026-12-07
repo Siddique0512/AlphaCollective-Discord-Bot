@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.alpha_marketplace_checkouts (
   item_id integer NOT NULL REFERENCES public.alpha_marketplace_items(id) ON DELETE RESTRICT,
   user_id text NOT NULL,
   quantity integer NOT NULL CHECK (quantity > 0),
-  wallet_network text NOT NULL CHECK (wallet_network IN ('evm', 'solana', 'btc')),
+  wallet_network text CHECK (wallet_network IS NULL OR wallet_network IN ('evm', 'solana', 'btc')),
   wallet_ciphertext text,
   status text NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'completed', 'cancelled', 'expired')),
@@ -61,8 +61,8 @@ CREATE TABLE IF NOT EXISTS public.alpha_marketplace_purchases (
   quantity integer NOT NULL CHECK (quantity > 0),
   unit_price integer NOT NULL CHECK (unit_price > 0),
   total_price integer NOT NULL CHECK (total_price > 0),
-  wallet_network text NOT NULL CHECK (wallet_network IN ('evm', 'solana', 'btc')),
-  wallet_ciphertext text NOT NULL,
+  wallet_network text CHECK (wallet_network IS NULL OR wallet_network IN ('evm', 'solana', 'btc')),
+  wallet_ciphertext text,
   award_role_id text,
   role_status text NOT NULL DEFAULT 'pending'
     CHECK (role_status IN ('pending', 'assigned', 'failed', 'not_required')),
