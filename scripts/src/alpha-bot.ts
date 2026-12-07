@@ -118,6 +118,13 @@ import {
 } from "./collab-domain";
 import { handleWalletsCommand, registerWalletsCommand } from "./wallets-command";
 import { PostgresWalletsStore } from "./wallets-store";
+import {
+  handleLinkedAccountsButton,
+  handleLinkedAccountsModal,
+  linkedAccountsEditButtonId,
+  linkedAccountsInformationButtonId,
+  linkedAccountsModalId,
+} from "./linked-accounts-interactions";
 
 const logger = createBotLogger();
 const insertBatchSize = 500;
@@ -557,6 +564,35 @@ async function main() {
         handleWalletsCommand(
           interaction,
           client,
+          guildId,
+          new PostgresWalletsStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      (interaction.customId === linkedAccountsEditButtonId ||
+        interaction.customId === linkedAccountsInformationButtonId)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleLinkedAccountsButton(
+          interaction,
+          guildId,
+          new PostgresWalletsStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId === linkedAccountsModalId
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleLinkedAccountsModal(
+          interaction,
           guildId,
           new PostgresWalletsStore(pool),
         ),
