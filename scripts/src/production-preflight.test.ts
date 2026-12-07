@@ -82,9 +82,10 @@ test("missing Collab tables abort the read-only startup check", async () => {
   }
 });
 
-test("missing wallet or Marketplace tables abort the read-only startup check", async () => {
+test("missing wallet collection, linked account, or Marketplace tables abort the read-only startup check", async () => {
   for (const table of [
-    "alpha_collect_wallets",
+    "alpha_collect_wallet_requests",
+    "alpha_collect_wallet_submissions",
     "alpha_linked_accounts",
     "alpha_marketplace_settings",
     "alpha_marketplace_items",
