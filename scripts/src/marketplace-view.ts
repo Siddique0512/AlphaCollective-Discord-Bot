@@ -5,6 +5,8 @@ import {
   EmbedBuilder,
   MessageFlags,
   ModalBuilder,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
   TextInputBuilder,
   TextInputStyle,
 } from "discord.js";
@@ -21,67 +23,115 @@ type MarketplaceBuyerWallet = Awaited<
 
 export const marketplaceButtonPrefix = "alpha-marketplace";
 export const marketplaceItemsSelectId = `${marketplaceButtonPrefix}:items`;
+export const marketplaceRetryMenuButtonId = `${marketplaceButtonPrefix}:retry-menu`;
+export const marketplaceMenuTitle = "🛒 Marketplace";
 const marketplaceWalletsPageSize = 10;
+const maxDropdownOptions = 25;
 
 export function buildMarketplaceHeaderEmbed() {
   return new EmbedBuilder()
     .setColor(0x111111)
-    .setTitle("AlphaCollective Marketplace")
+    .setTitle(marketplaceMenuTitle)
     .setDescription(
       [
-        "━━━━━━━━━━━━━━━━━━━━",
-        "Purchase community items with Alpha$.",
+        "Buy items with the Alpha you've earned from raids!",
+        "",
+        "▸ Getting Started",
+        "• Pick an item from the dropdown below",
+        "• Confirm your purchase",
+        "• That's it!",
+        "",
+        "◇ Where do points come from?",
+        "• Earn Alpha by participating in raids",
+        "• Chat to earn Alpha",
+        "• Get approved by a mod",
+        '• Check "/balance" anytime',
       ].join("\n"),
-    )
-    .setFooter({ text: "AlphaCollective" })
-    .setTimestamp();
+    );
 }
 
-export function buildMarketplaceItemEmbed(item: AlphaMarketplaceItem) {
-  const soldOut = item.status === "sold_out" || item.quantity === 0;
-  const available = soldOut
-    ? "Sold Out"
-    : item.quantity === null
-      ? "Unlimited stock"
-      : `${item.quantity.toLocaleString()} available`;
-  const description: string[] = [];
-  if (item.description) description.push(item.description);
-  description.push(`**Price**\n${item.price.toLocaleString()} Alpha$`);
-  description.push(`**Availability**\n${available}`);
-  if (item.chain) description.push(`**Wallet network**\n${item.chain}`);
-  if (item.roleGateId) description.push(`**Required role**\n<@&${item.roleGateId}>`);
-  if (item.awardRoleId) description.push(`**Purchase role**\n<@&${item.awardRoleId}>`);
-  description.push("━━━━━━━━━━━━━━━━━━━━");
-  description.push("AlphaCollective");
+export function buildMarketplaceMenuComponents(
+  items: readonly AlphaMarketplaceItem[],
+) {
+  const uniqueAvailable = new Map<number, AlphaMarketplaceItem>();
+  for (const item of items) {
+    if (item.status !== "active") continue;
+    if (item.quantity !== null && item.quantity <= 0) continue;
+    if (!uniqueAvailable.has(item.id)) {
+      uniqueAvailable.set(item.id, item);
+    }
+  }
+  const availableItems = [...uniqueAvailable.values()]
+    .sort((left, right) => left.id - right.id)
+    .slice(-maxDropdownOptions);
 
-  return new EmbedBuilder()
-    .setColor(0x111111)
-    .setTitle(escapeMarkdown(item.name))
-    .setDescription(description.join("\n\n"))
-    .setFooter({ text: `AlphaCollective • Item #${item.id}` })
-    .setTimestamp();
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(marketplaceItemsSelectId)
+    .setMinValues(1)
+    .setMaxValues(1);
+
+  if (availableItems.length === 0) {
+    menu
+      .setPlaceholder("Nothing in stock right now. Check back later.")
+      .setDisabled(true)
+      .addOptions(
+        new StringSelectMenuOptionBuilder()
+          .setLabel("Nothing in stock right now")
+          .setValue("empty")
+          .setDescription("Check back later."),
+      );
+  } else {
+    menu
+      .setPlaceholder("Choose an item to view and buy...")
+      .addOptions(
+        availableItems.map((item) =>
+          new StringSelectMenuOptionBuilder()
+            .setLabel(formatMarketplaceOptionLabel(item))
+            .setValue(`item:${item.id}`)
+            .setDescription(formatMarketplaceOptionDescription(item)),
+        ),
+      );
+  }
+
+  return [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)];
 }
 
-export function buildMarketplaceItemComponents(item: AlphaMarketplaceItem) {
-  if (item.status !== "active" && item.status !== "sold_out") return [];
-  const soldOut = item.status === "sold_out" || item.quantity === 0;
+export function buildMarketplaceMenuMessage(
+  items: readonly AlphaMarketplaceItem[],
+) {
+  return {
+    embeds: [buildMarketplaceHeaderEmbed()],
+    components: buildMarketplaceMenuComponents(items),
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+export function buildMarketplaceRetryMenuRows() {
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
-        .setCustomId(`${marketplaceButtonPrefix}:buy:${item.id}`)
-        .setLabel("🛒 Buy Item")
-        .setStyle(soldOut ? ButtonStyle.Secondary : ButtonStyle.Success)
-        .setDisabled(soldOut),
-      new ButtonBuilder()
-        .setCustomId(`${marketplaceButtonPrefix}:buyers:${item.id}`)
-        .setLabel("🛍️ Buyers")
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`${marketplaceButtonPrefix}:wallets:${item.id}`)
-        .setLabel("💼 Wallets")
-        .setStyle(ButtonStyle.Secondary),
+        .setCustomId(marketplaceRetryMenuButtonId)
+        .setLabel("Retry Menu Update")
+        .setStyle(ButtonStyle.Primary),
     ),
   ];
+}
+
+function formatMarketplaceOptionLabel(item: AlphaMarketplaceItem) {
+  const cleaned = item.name.replace(/\s+/g, " ").trim();
+  const label = cleaned || `Item #${item.id}`;
+  return label.length <= 100 ? label : `${label.slice(0, 99)}…`;
+}
+
+function formatMarketplaceOptionDescription(item: AlphaMarketplaceItem) {
+  const stock = item.quantity === null
+    ? "Unlimited"
+    : `${item.quantity.toLocaleString()} left`;
+  const summary = `${item.price.toLocaleString()} Alpha$ • ${stock}`;
+  const note = item.description?.replace(/\s+/g, " ").trim();
+  if (!note) return summary.slice(0, 100);
+  const combined = `${summary} • ${note}`;
+  return combined.length <= 100 ? combined : `${combined.slice(0, 99)}…`;
 }
 
 export function formatMarketplaceBuyers(

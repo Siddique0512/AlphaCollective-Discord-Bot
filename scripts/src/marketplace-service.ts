@@ -145,7 +145,7 @@ export async function createMarketplaceItem(
 export async function activateMarketplaceItem(
   guildId: string,
   itemId: number,
-  messageId: string,
+  messageId: string | null,
   database: MarketplaceDatabase = db,
 ) {
   const [item] = await database

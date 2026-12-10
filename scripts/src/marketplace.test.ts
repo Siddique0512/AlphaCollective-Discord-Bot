@@ -4,14 +4,17 @@ import { MessageFlags, PermissionFlagsBits, PermissionsBitField } from "discord.
 import { validateAuctionWallet, WalletError } from "./auction-wallet";
 import { marketplaceCommand } from "./marketplace-command";
 import {
+  addMarketplaceItem,
   canMarketplaceBotAssignRole,
   handleMarketplaceBuyersButton,
   handleMarketplaceItemSelect,
   handleMarketplaceModal,
+  handleMarketplaceRetryMenuButton,
   handleMarketplaceWalletsButton,
   handleMarketplaceWalletsPageButton,
   hasMarketplaceStaffPermission,
   logNewMarketplacePurchase,
+  marketplaceRetryMenuButtonId,
   marketplaceSetupErrorMessage,
   parseMarketplaceDropdownValue,
   processMarketplaceRoleRetryBatch,
@@ -19,7 +22,6 @@ import {
   removeExpiredMarketplaceListings,
   refreshMarketplaceListingsOnStartup,
   sendMarketplacePurchaseEngagementLog,
-  updateMarketplaceListingMessage,
 } from "./marketplace-discord";
 import {
   hasMarketplaceRoleGate,
@@ -29,9 +31,9 @@ import {
 } from "./marketplace-service";
 import {
   buildMarketplaceHeaderEmbed,
+  buildMarketplaceMenuComponents,
+  buildMarketplaceMenuMessage,
   buildMarketplacePurchaseModal,
-  buildMarketplaceItemComponents,
-  buildMarketplaceItemEmbed,
   buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletsReply,
   formatMarketplaceBuyers,
@@ -282,7 +284,7 @@ test("Wallets view is private, copyable, limited per page, and absent from publi
     "Thebeaksart — Buyer Wallets\n\nNo buyer wallets recorded yet.",
   );
 
-  const item = {
+  const menuMessage = buildMarketplaceMenuMessage([{
     id: 1,
     guildId: "guild",
     name: "Alpha Item",
@@ -295,35 +297,13 @@ test("Wallets view is private, copyable, limited per page, and absent from publi
     maxPerMember: 1,
     captchaHash: null,
     channelId: "channel",
-    messageId: "message",
+    messageId: null,
     status: "active",
     createdBy: "staff",
     createdAt: new Date(),
     updatedAt: new Date(),
-  } as const;
-  const listing = buildMarketplaceItemEmbed(item).toJSON();
-  assert.equal(JSON.stringify(listing).includes(wallets[0]!.address), false);
-  assert.equal(buildMarketplaceItemComponents(item).length, 1);
-  const soldOutComponents = buildMarketplaceItemComponents({ ...item, quantity: 0, status: "sold_out" });
-  assert.equal(soldOutComponents.length, 1);
-  const soldOutButtons = soldOutComponents[0]!.toJSON().components;
-  assert.equal(soldOutButtons[0]?.disabled, true);
-  assert.equal(Boolean(soldOutButtons[1]?.disabled), false);
-  assert.equal(
-    buildMarketplaceItemComponents({ ...item, quantity: null }).length,
-    1,
-  );
-  const buttons = buildMarketplaceItemComponents(item)[0]!.toJSON().components;
-  assert.deepEqual(
-    buttons.map((button) => ("label" in button ? button.label : "")),
-    ["🛒 Buy Item", "🛍️ Buyers", "💼 Wallets"],
-  );
-  const buyersButton = buttons[1];
-  assert.ok(buyersButton && "custom_id" in buyersButton);
-  assert.match(buyersButton.custom_id, /:buyers:1$/);
-  const walletsButton = buttons[2];
-  assert.ok(walletsButton && "custom_id" in walletsButton);
-  assert.match(walletsButton.custom_id, /:wallets:1$/);
+  }]);
+  assert.equal(JSON.stringify(menuMessage).includes(wallets[0]!.address), false);
   assert.doesNotMatch(
     buildPrivateMarketplaceBuyersReply("Thebeaksart", [{
       userId: "buyer",
@@ -334,28 +314,48 @@ test("Wallets view is private, copyable, limited per page, and absent from publi
   );
 });
 
-test("marketplace header has no global buyer history and listings keep sold-out status", () => {
+test("marketplace menu uses the dark 🛒 Marketplace embed and deduplicated alpha-marketplace:items dropdown", () => {
   const header = buildMarketplaceHeaderEmbed().toJSON();
+  assert.equal(header.color, 0x111111);
+  assert.equal(header.title, "🛒 Marketplace");
+  assert.match(header.description ?? "", /Buy items with the Alpha you've earned from raids!/);
   assert.doesNotMatch(header.description ?? "", /Recent Buyers|<@/);
-  assert.match(buildMarketplaceItemEmbed({
-    id: 1,
+
+  const base = {
     guildId: "guild",
-    name: "Alpha Item",
     description: null,
-    price: 25,
-    quantity: 0,
     awardRoleId: null,
     chain: null,
     roleGateId: null,
     maxPerMember: 1,
     captchaHash: null,
     channelId: "channel",
-    messageId: "message",
-    status: "sold_out",
+    messageId: null,
     createdBy: "staff",
     createdAt: new Date(),
     updatedAt: new Date(),
-  }).toJSON().description ?? "", /Sold Out/);
+  };
+  const menuRow = buildMarketplaceMenuComponents([
+    { ...base, id: 13, name: "test", price: 5, quantity: null, status: "active" },
+    { ...base, id: 13, name: "test", price: 5, quantity: null, status: "active" },
+    { ...base, id: 14, name: "Sold Out", price: 25, quantity: 0, status: "sold_out" },
+    { ...base, id: 15, name: "Disabled", price: 25, quantity: 5, status: "disabled" },
+    { ...base, id: 16, name: "New Drop", price: 40, quantity: 3, status: "active" },
+  ])[0]!.toJSON();
+  const select = menuRow.components[0]!;
+  assert.equal(select.custom_id, "alpha-marketplace:items");
+  assert.equal(select.disabled ?? false, false);
+  assert.deepEqual(
+    select.options.map((option) => [option.label, option.value]),
+    [
+      ["test", "item:13"],
+      ["New Drop", "item:16"],
+    ],
+  );
+
+  const emptySelect = buildMarketplaceMenuComponents([])[0]!.toJSON().components[0]!;
+  assert.equal(emptySelect.custom_id, "alpha-marketplace:items");
+  assert.equal(emptySelect.disabled, true);
 });
 
 test("failed marketplace role rewards retry after a bounded backoff without repeat calls", async () => {
@@ -407,21 +407,21 @@ test("failed marketplace role rewards retry after a bounded backoff without repe
   assert.equal(retryAt.has("guild-1:91"), false);
 });
 
-test("startup refresh updates existing listing buttons and removes old global buyer text", async () => {
+test("startup refresh edits the single 🛒 Marketplace menu in place without posting item cards", async () => {
   const item = {
-    id: 4,
+    id: 13,
     guildId: "guild-1",
-    name: "Legacy Item",
-    description: null,
-    price: 20,
-    quantity: 1,
+    name: "test",
+    description: "DON'T BUY, ITS JUST FOR TEST PURPOSES",
+    price: 5,
+    quantity: null,
     awardRoleId: null,
     chain: null,
     roleGateId: null,
     maxPerMember: 1,
     captchaHash: null,
     channelId: "market-channel",
-    messageId: "listing-message",
+    messageId: "legacy-card-message",
     status: "active",
     createdBy: "staff",
     createdAt: new Date(),
@@ -430,16 +430,19 @@ test("startup refresh updates existing listing buttons and removes old global bu
     Awaited<ReturnType<typeof import("./marketplace-service").getMarketplaceItem>>
   >;
   const settings = {
+    guildId: "guild-1",
     channelId: "market-channel",
-    headerMessageId: "header-message",
-  } as NonNullable<
-    Awaited<ReturnType<typeof import("./marketplace-service").getMarketplaceSettings>>
-  >;
+    headerMessageId: "menu-message",
+    updatedAt: new Date(),
+  };
   const edits: Array<{ messageId: string; payload: unknown }> = [];
+  let sendCalls = 0;
   const channel = {
     isTextBased: () => true,
+    send: async () => { sendCalls++; },
     messages: {
       fetch: async (messageId: string) => ({
+        id: messageId,
         edit: async (payload: unknown) => {
           edits.push({ messageId, payload });
         },
@@ -447,9 +450,10 @@ test("startup refresh updates existing listing buttons and removes old global bu
     },
   };
   const client = {
+    user: { id: "bot-user" },
     channels: {
       fetch: async (channelId: string) => {
-        assert.ok(channelId === "market-channel");
+        assert.equal(channelId, "market-channel");
         return channel;
       },
     },
@@ -459,7 +463,7 @@ test("startup refresh updates existing listing buttons and removes old global bu
     "guild-1",
     { warn() {} } as unknown as Parameters<typeof refreshMarketplaceListingsOnStartup>[2],
     {
-      listItems: async (guildId) => {
+      getActiveItems: async (guildId) => {
         assert.equal(guildId, "guild-1");
         return [item];
       },
@@ -467,21 +471,21 @@ test("startup refresh updates existing listing buttons and removes old global bu
         assert.equal(guildId, "guild-1");
         return settings;
       },
+      saveSettings: async () => settings,
     },
   );
 
-  assert.deepEqual(edits.map((edit) => edit.messageId), ["listing-message", "header-message"]);
-  const listingUpdate = edits[0]!.payload as {
-    components: Array<{ toJSON: () => { components: Array<{ label?: string }> } }>;
+  assert.equal(sendCalls, 0);
+  assert.deepEqual(edits.map((edit) => edit.messageId), ["menu-message"]);
+  const menuUpdate = edits[0]!.payload as {
+    embeds: Array<{ toJSON: () => { title?: string; color?: number } }>;
+    components: Array<{ toJSON: () => { components: Array<{ custom_id?: string; options?: Array<{ value: string; label: string }> }> } }>;
   };
-  assert.deepEqual(
-    listingUpdate.components[0]?.toJSON().components.map((button) => button.label),
-    ["🛒 Buy Item", "🛍️ Buyers", "💼 Wallets"],
-  );
-  const headerUpdate = edits[1]!.payload as {
-    embeds: Array<{ toJSON: () => { description?: string } }>;
-  };
-  assert.doesNotMatch(headerUpdate.embeds[0]!.toJSON().description ?? "", /Recent Buyers/);
+  assert.equal(menuUpdate.embeds[0]!.toJSON().title, "🛒 Marketplace");
+  assert.equal(menuUpdate.embeds[0]!.toJSON().color, 0x111111);
+  const select = menuUpdate.components[0]!.toJSON().components[0]!;
+  assert.equal(select.custom_id, "alpha-marketplace:items");
+  assert.deepEqual(select.options?.map((o) => [o.label, o.value]), [["test", "item:13"]]);
 });
 
 test("private Buyers view shows ten newest purchases for only the selected item", () => {
@@ -885,46 +889,287 @@ test("marketplace setup reports the actual missing schema and permission errors"
   assert.match(sanitized, /\[redacted URL\].*token=\[redacted\]/);
 });
 
-test("sold-out listings remain visible with Buy disabled; unlimited listings stay active", async () => {
-  const item = {
-    id: 7,
-    guildId: "guild",
-    name: "Limited item",
-    description: null,
-    price: 25,
-    quantity: 0,
+test("/marketplace add item edits the existing 🛒 Marketplace message in place and sends zero public item cards", async () => {
+  const existingItem = {
+    id: 13,
+    guildId: "guild-1",
+    name: "test",
+    description: "DON'T BUY, ITS JUST FOR TEST PURPOSES" as string | null,
+    price: 5,
+    quantity: null as number | null,
     awardRoleId: null,
     chain: null,
     roleGateId: null,
     maxPerMember: 1,
     captchaHash: null,
-    channelId: "channel",
-    messageId: "message",
-    status: "sold_out",
+    channelId: "market-channel",
+    messageId: null as string | null,
+    status: "active",
     createdBy: "staff",
     createdAt: new Date(),
     updatedAt: new Date(),
-  } as const;
-  let edited = false;
-  let payload: unknown;
-  const message = {
-    edit: async (value: unknown) => { edited = true; payload = value; },
-  } as unknown as Parameters<typeof updateMarketplaceListingMessage>[0];
-  assert.equal(await updateMarketplaceListingMessage(message, item), "updated");
-  assert.equal(edited, true);
-  assert.match(
-    JSON.stringify((payload as { embeds: unknown[] }).embeds),
-    /Sold Out/,
-  );
-  const componentRow = (
-    payload as { components: Array<{ toJSON: () => { components: Array<{ disabled?: boolean }> } }> }
-  ).components[0]!;
-  const buttons = componentRow.toJSON().components;
-  assert.equal(buttons[0]?.disabled, true);
-  assert.equal(Boolean(buttons[1]?.disabled), false);
+  };
+  const inventory = [existingItem];
+  let sendCalls = 0;
+  const edits: Array<{ messageId: string; payload: any }> = [];
+  const replies: Array<{ method: string; payload: any }> = [];
+  let savedHeaderMessageId = "stale-message-id";
 
-  const unlimited = { ...item, status: "active", quantity: null };
-  edited = false;
-  await updateMarketplaceListingMessage(message, unlimited);
-  assert.equal(edited, true);
+  const liveMenuMessage = {
+    id: "live-menu-message",
+    author: { id: "bot-user" },
+    embeds: [{ title: "🛒 Marketplace" }],
+    components: [{ components: [{ customId: "alpha-marketplace:items" }] }],
+    edit: async (payload: any) => {
+      edits.push({ messageId: "live-menu-message", payload });
+      return liveMenuMessage;
+    },
+  };
+  const channel = {
+    isTextBased: () => true,
+    isSendable: () => true,
+    send: async () => {
+      sendCalls++;
+      throw new Error("Must never send a new public item card");
+    },
+    messages: {
+      fetch: async (arg: string | { limit: number }) => {
+        if (typeof arg === "string") {
+          throw Object.assign(new Error("Unknown Message"), { code: 10008 });
+        }
+        return new Map([["live-menu-message", liveMenuMessage]]);
+      },
+    },
+  };
+  const client = {
+    user: { id: "bot-user" },
+    channels: { fetch: async () => channel },
+  } as unknown as Parameters<typeof addMarketplaceItem>[1];
+
+  const interaction = {
+    guildId: "guild-1",
+    guild: { roles: { fetch: async () => null } },
+    user: { id: "staff-1" },
+    options: {
+      getRole: () => null,
+      getString: (name: string) => (name === "name" ? "WL Spot" : name === "description" ? "Fresh drop" : null),
+      getInteger: (name: string) => (name === "price" ? 25 : name === "quantity" ? 5 : null),
+    },
+    deferReply: async (payload: unknown) => { replies.push({ method: "deferReply", payload }); },
+    editReply: async (payload: unknown) => { replies.push({ method: "editReply", payload }); },
+  } as unknown as Parameters<typeof addMarketplaceItem>[0];
+
+  await addMarketplaceItem(
+    interaction,
+    client,
+    "guild-1",
+    { warn() {} } as unknown as Parameters<typeof addMarketplaceItem>[3],
+    {
+      getSettings: async () => ({
+        guildId: "guild-1",
+        channelId: "market-channel",
+        headerMessageId: savedHeaderMessageId,
+        updatedAt: new Date(),
+      }),
+      saveSettings: async (_guildId, _channelId, messageId) => {
+        savedHeaderMessageId = messageId;
+        return {
+          guildId: "guild-1",
+          channelId: "market-channel",
+          headerMessageId: messageId,
+          updatedAt: new Date(),
+        };
+      },
+      createItem: async (input) => {
+        const created = {
+          ...existingItem,
+          id: 14,
+          name: input.name,
+          description: input.description,
+          price: input.price,
+          quantity: input.quantity,
+          status: "draft",
+        };
+        return created as never;
+      },
+      activateItem: async (_guildId, itemId, messageId) => {
+        assert.equal(messageId, null);
+        const activated = {
+          ...existingItem,
+          id: itemId,
+          name: "WL Spot",
+          description: "Fresh drop",
+          price: 25,
+          quantity: 5,
+          status: "active",
+          messageId: null,
+        };
+        inventory.push(activated);
+        return activated as never;
+      },
+      getActiveItems: async () => [...inventory] as never,
+    },
+  );
+
+  assert.equal(sendCalls, 0);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0]?.messageId, "live-menu-message");
+  assert.equal(savedHeaderMessageId, "live-menu-message");
+
+  const embed = edits[0]!.payload.embeds[0].toJSON();
+  assert.equal(embed.color, 0x111111);
+  assert.equal(embed.title, "🛒 Marketplace");
+  const select = edits[0]!.payload.components[0].toJSON().components[0];
+  assert.equal(select.custom_id, "alpha-marketplace:items");
+  assert.deepEqual(
+    select.options.map((option: { label: string; value: string }) => [option.label, option.value]),
+    [
+      ["test", "item:13"],
+      ["WL Spot", "item:14"],
+    ],
+  );
+  assert.equal(replies[0]?.method, "deferReply");
+  assert.equal(replies[0]?.payload.flags, MessageFlags.Ephemeral);
+  assert.match(replies[1]?.payload.content, /Added marketplace item \*\*#14\*\*/);
+});
+
+test("menu update failure keeps item saved, notifies staff, and retries without creating duplicates", async () => {
+  let createCalls = 0;
+  let editAttempts = 0;
+  const savedItems: any[] = [];
+  const replies: any[] = [];
+
+  const menuMessage = {
+    id: "live-menu-message",
+    edit: async (payload: any) => {
+      editAttempts++;
+      if (editAttempts === 1) {
+        throw Object.assign(new Error("Missing Permissions"), { code: 50013 });
+      }
+      return { id: "live-menu-message", payload };
+    },
+  };
+  const client = {
+    user: { id: "bot-user" },
+    channels: {
+      fetch: async () => ({
+        isTextBased: () => true,
+        send: async () => { throw new Error("Must never send public item cards"); },
+        messages: { fetch: async () => menuMessage },
+      }),
+    },
+  } as unknown as Parameters<typeof addMarketplaceItem>[1];
+
+  const interaction = {
+    guildId: "guild-1",
+    guild: { roles: { fetch: async () => null } },
+    user: { id: "staff-1" },
+    options: {
+      getRole: () => null,
+      getString: (name: string) => (name === "name" ? "Retry Item" : null),
+      getInteger: (name: string) => (name === "price" ? 15 : null),
+    },
+    deferReply: async () => {},
+    editReply: async (payload: unknown) => { replies.push(payload); },
+  } as unknown as Parameters<typeof addMarketplaceItem>[0];
+
+  const menuDeps = {
+    getSettings: async () => ({
+      guildId: "guild-1",
+      channelId: "market-channel",
+      headerMessageId: "live-menu-message",
+      updatedAt: new Date(),
+    }),
+    saveSettings: async () => ({
+      guildId: "guild-1",
+      channelId: "market-channel",
+      headerMessageId: "live-menu-message",
+      updatedAt: new Date(),
+    }),
+    getActiveItems: async () => [...savedItems],
+  };
+
+  await addMarketplaceItem(
+    interaction,
+    client,
+    "guild-1",
+    { warn() {} } as unknown as Parameters<typeof addMarketplaceItem>[3],
+    {
+      ...menuDeps,
+      createItem: async (input) => {
+        createCalls++;
+        return {
+          id: 20,
+          guildId: input.guildId,
+          name: input.name,
+          description: input.description,
+          price: input.price,
+          quantity: input.quantity,
+          awardRoleId: null,
+          chain: null,
+          roleGateId: null,
+          maxPerMember: 1,
+          captchaHash: null,
+          channelId: input.channelId,
+          messageId: null,
+          status: "draft",
+          createdBy: input.createdBy,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as never;
+      },
+      activateItem: async (_guildId, itemId) => {
+        const active = {
+          id: itemId,
+          guildId: "guild-1",
+          name: "Retry Item",
+          description: null,
+          price: 15,
+          quantity: null,
+          awardRoleId: null,
+          chain: null,
+          roleGateId: null,
+          maxPerMember: 1,
+          captchaHash: null,
+          channelId: "market-channel",
+          messageId: null,
+          status: "active",
+          createdBy: "staff-1",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        savedItems.push(active);
+        return active as never;
+      },
+    },
+  );
+
+  assert.equal(createCalls, 1);
+  assert.equal(savedItems.length, 1);
+  assert.match(
+    replies[0].content,
+    /Item saved, but the marketplace menu could not be updated/,
+  );
+  const retryButton = replies[0].components[0].toJSON().components[0];
+  assert.equal(retryButton.custom_id, marketplaceRetryMenuButtonId);
+
+  const retryReplies: any[] = [];
+  await handleMarketplaceRetryMenuButton(
+    {
+      guildId: "guild-1",
+      memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
+      reply: async (payload: unknown) => { retryReplies.push(payload); },
+      deferUpdate: async () => {},
+      editReply: async (payload: unknown) => { retryReplies.push(payload); },
+    } as unknown as Parameters<typeof handleMarketplaceRetryMenuButton>[0],
+    client,
+    "guild-1",
+    { warn() {} } as unknown as Parameters<typeof handleMarketplaceRetryMenuButton>[3],
+    menuDeps,
+  );
+
+  assert.equal(createCalls, 1);
+  assert.equal(editAttempts, 2);
+  assert.equal(retryReplies[0].content, "Marketplace menu updated.");
+  assert.deepEqual(retryReplies[0].components, []);
 });

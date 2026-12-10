@@ -26,16 +26,15 @@ import {
   confirmMarketplaceCheckout,
   createMarketplaceCheckout,
   createMarketplaceItem,
-  disableMarketplaceItem,
   expireMarketplaceCheckouts,
   expireSoldOutMarketplaceItems,
+  getActiveMarketplaceItems,
   getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
   getMarketplaceCheckoutItem,
   getMarketplaceSettings,
   hasMarketplaceRoleGate,
   listMarketplaceItemBuyers,
-  listMarketplaceItemsForRefresh,
   listMarketplaceListingsPendingRemoval,
   listMarketplaceItemWallets,
   listMarketplaceRoleRetries,
@@ -51,16 +50,17 @@ import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
   buildConfirmPurchaseRows,
   buildMarketplaceConfirmationEmbed,
-  buildMarketplaceHeaderEmbed,
   buildMarketplaceItemsConfirmationEmbed,
-  buildMarketplaceItemComponents,
-  buildMarketplaceItemEmbed,
+  buildMarketplaceMenuMessage,
   buildMarketplacePurchaseModal,
+  buildMarketplaceRetryMenuRows,
   buildNetworkChoiceRows,
   buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletsReply,
   marketplaceButtonPrefix,
   marketplaceItemsSelectId,
+  marketplaceMenuTitle,
+  marketplaceRetryMenuButtonId,
 } from "./marketplace-view";
 import { marketplaceCommand } from "./marketplace-command";
 import {
@@ -93,7 +93,136 @@ export async function registerMarketplaceCommand(
   }
 }
 
-export { marketplaceButtonPrefix };
+export { marketplaceButtonPrefix, marketplaceRetryMenuButtonId };
+
+type MarketplaceMenuDependencies = {
+  getSettings: (guildId: string) => ReturnType<typeof getMarketplaceSettings>;
+  saveSettings: (
+    guildId: string,
+    channelId: string,
+    headerMessageId: string,
+  ) => ReturnType<typeof saveMarketplaceSettings>;
+  getActiveItems: (
+    guildId: string,
+  ) => ReturnType<typeof getActiveMarketplaceItems>;
+};
+
+const defaultMarketplaceMenuDependencies: MarketplaceMenuDependencies = {
+  getSettings: getMarketplaceSettings,
+  saveSettings: saveMarketplaceSettings,
+  getActiveItems: getActiveMarketplaceItems,
+};
+
+type FetchableMenuMessage = Pick<Message, "id" | "edit"> & {
+  author?: { id?: string | null } | null;
+  embeds?: ReadonlyArray<{ title?: string | null }>;
+  components?: ReadonlyArray<{
+    components?: ReadonlyArray<{ customId?: string | null; custom_id?: string | null }>;
+  }>;
+};
+
+function isMarketplaceMenuMessage(
+  message: FetchableMenuMessage,
+  botUserId?: string,
+) {
+  if (botUserId && message.author?.id && message.author.id !== botUserId) {
+    return false;
+  }
+  const hasDropdown = Boolean(
+    message.components?.some((row) =>
+      row.components?.some(
+        (component) =>
+          component.customId === marketplaceItemsSelectId ||
+          component.custom_id === marketplaceItemsSelectId,
+      ),
+    ),
+  );
+  if (hasDropdown) return true;
+  return Boolean(
+    message.embeds?.some((embed) => embed.title === marketplaceMenuTitle),
+  );
+}
+
+async function findExistingMarketplaceMenuMessage(
+  channel: {
+    messages: {
+      fetch: {
+        (id: string): Promise<FetchableMenuMessage>;
+        (options: { limit: number }): Promise<
+          Map<string, FetchableMenuMessage> | Iterable<FetchableMenuMessage>
+        >;
+      };
+    };
+  },
+  headerMessageId: string | null | undefined,
+  botUserId?: string,
+): Promise<{ message: FetchableMenuMessage; recoveredFromScan: boolean } | null> {
+  if (headerMessageId) {
+    const existing = await channel.messages.fetch(headerMessageId).catch((error: unknown) => {
+      if (getErrorCode(error) === "10008") return null;
+      throw error;
+    });
+    if (existing) {
+      return { message: existing, recoveredFromScan: false };
+    }
+  }
+  const recent = await channel.messages.fetch({ limit: 50 });
+  const candidates = recent instanceof Map
+    ? [...recent.values()]
+    : [...recent];
+  const matched = candidates.find((message) =>
+    isMarketplaceMenuMessage(message, botUserId),
+  );
+  if (!matched) return null;
+  return { message: matched, recoveredFromScan: true };
+}
+
+export async function syncMarketplaceMenuMessage(
+  client: Pick<Client, "channels"> & { user?: { id?: string } | null },
+  guildId: string,
+  logger: MarketplaceLogger,
+  dependencies: MarketplaceMenuDependencies = defaultMarketplaceMenuDependencies,
+) {
+  const settings = await dependencies.getSettings(guildId);
+  if (!settings) {
+    throw new MarketplaceRequestError(
+      "Run `/marketplace setup` first to select the marketplace channel.",
+    );
+  }
+  const channel = await client.channels.fetch(settings.channelId);
+  if (!channel?.isTextBased()) {
+    throw new MarketplaceRequestError(
+      "The configured marketplace channel is unavailable.",
+    );
+  }
+  const found = await findExistingMarketplaceMenuMessage(
+    channel as unknown as Parameters<typeof findExistingMarketplaceMenuMessage>[0],
+    settings.headerMessageId,
+    client.user?.id,
+  );
+  if (!found) {
+    throw new MarketplaceRequestError(
+      "The existing 🛒 Marketplace message could not be found in the configured channel. Run `/marketplace setup` to recreate it.",
+    );
+  }
+  const activeItems = await dependencies.getActiveItems(guildId);
+  await found.message.edit(buildMarketplaceMenuMessage(activeItems));
+  if (found.recoveredFromScan || found.message.id !== settings.headerMessageId) {
+    await dependencies.saveSettings(guildId, settings.channelId, found.message.id).catch(
+      (error: unknown) => {
+        logger.warn(
+          { err: error, guildId, messageId: found.message.id },
+          "Updated the 🛒 Marketplace menu, but could not persist its message ID.",
+        );
+      },
+    );
+  }
+  return {
+    channelId: settings.channelId,
+    messageId: found.message.id,
+    itemCount: activeItems.length,
+  };
+}
 
 export function isMarketplaceItemsSelectInteraction(
   interaction: Interaction,
@@ -228,70 +357,48 @@ export async function processMarketplaceRoleRetryBatch(
 }
 
 export async function refreshMarketplaceListingsOnStartup(
-  client: Pick<Client, "channels">,
+  client: Pick<Client, "channels"> & { user?: { id?: string } | null },
   guildId: string,
   logger: MarketplaceLogger,
   dependencies: {
-    listItems: (guildId: string) => ReturnType<typeof listMarketplaceItemsForRefresh>;
+    getActiveItems?: (
+      guildId: string,
+    ) => ReturnType<typeof getActiveMarketplaceItems>;
     getSettings: (guildId: string) => ReturnType<typeof getMarketplaceSettings>;
+    saveSettings?: (
+      guildId: string,
+      channelId: string,
+      headerMessageId: string,
+    ) => ReturnType<typeof saveMarketplaceSettings>;
     removeExpired?: (
-      client: Pick<Client, "channels">,
+      client: Pick<Client, "channels"> & { user?: { id?: string } | null },
       guildId: string,
       logger: MarketplaceLogger,
     ) => Promise<void>;
   } = {
-    listItems: listMarketplaceItemsForRefresh,
+    getActiveItems: getActiveMarketplaceItems,
     getSettings: getMarketplaceSettings,
+    saveSettings: saveMarketplaceSettings,
     removeExpired: removeExpiredMarketplaceListings,
   },
 ) {
   await dependencies.removeExpired?.(client, guildId, logger);
-  let items: Awaited<ReturnType<typeof listMarketplaceItemsForRefresh>>;
   try {
-    items = await dependencies.listItems(guildId);
-  } catch (error) {
-    logger.warn(
-      { err: error, guildId },
-      "Marketplace listing refresh is waiting for the Marketplace schema.",
-    );
-    return;
-  }
-
-  for (const item of items) {
-    if (!item.messageId) continue;
-    try {
-      const channel = await client.channels.fetch(item.channelId);
-      if (!channel?.isTextBased()) continue;
-      const message = await channel.messages.fetch(item.messageId);
-      await updateMarketplaceListingMessage(message, item);
-    } catch (error) {
-      logger.warn(
-        { err: error, guildId, itemId: item.id },
-        "Could not refresh an existing Marketplace listing.",
-      );
-    }
-  }
-
-  try {
-    const settings = await dependencies.getSettings(guildId);
-    if (!settings?.headerMessageId) return;
-    const channel = await client.channels.fetch(settings.channelId);
-    if (!channel?.isTextBased()) return;
-    const message = await channel.messages.fetch(settings.headerMessageId);
-    await message.edit({
-      embeds: [buildMarketplaceHeaderEmbed()],
-      allowedMentions: { parse: [] },
+    await syncMarketplaceMenuMessage(client, guildId, logger, {
+      getSettings: dependencies.getSettings,
+      saveSettings: dependencies.saveSettings ?? saveMarketplaceSettings,
+      getActiveItems: dependencies.getActiveItems ?? getActiveMarketplaceItems,
     });
   } catch (error) {
     logger.warn(
       { err: error, guildId },
-      "Could not refresh the Marketplace header.",
+      "Could not refresh the 🛒 Marketplace menu on startup.",
     );
   }
 }
 
 export async function removeExpiredMarketplaceListings(
-  client: Pick<Client, "channels">,
+  client: Pick<Client, "channels"> & { user?: { id?: string } | null },
   guildId: string,
   logger: MarketplaceLogger,
   dependencies: {
@@ -302,10 +409,14 @@ export async function removeExpiredMarketplaceListings(
       itemId: number,
       messageId: string,
     ) => ReturnType<typeof clearMarketplaceListingMessage>;
+    getSettings?: (guildId: string) => ReturnType<typeof getMarketplaceSettings>;
+    syncMenu?: () => Promise<unknown>;
   } = {
     expireDue: () => expireSoldOutMarketplaceItems(new Date(), undefined, guildId),
     listPendingRemoval: () => listMarketplaceListingsPendingRemoval(guildId),
     clearMessage: clearMarketplaceListingMessage,
+    getSettings: getMarketplaceSettings,
+    syncMenu: () => syncMarketplaceMenuMessage(client, guildId, logger),
   },
 ) {
   let newlyExpired: Awaited<ReturnType<typeof expireSoldOutMarketplaceItems>> = [];
@@ -328,12 +439,17 @@ export async function removeExpiredMarketplaceListings(
     );
   }
 
+  const settings = await dependencies.getSettings?.(guildId).catch(() => undefined);
   const listings = new Map(
     [...newlyExpired, ...pendingRemoval].map((item) => [item.id, item]),
   );
   for (const item of listings.values()) {
     const messageId = item.messageId;
     if (!messageId) continue;
+    if (settings?.headerMessageId && messageId === settings.headerMessageId) {
+      await dependencies.clearMessage(guildId, item.id, messageId).catch(() => false);
+      continue;
+    }
     try {
       const channel = await client.channels.fetch(item.channelId);
       if (!channel?.isTextBased()) {
@@ -363,18 +479,15 @@ export async function removeExpiredMarketplaceListings(
       );
     }
   }
-}
 
-export async function updateMarketplaceListingMessage(
-  message: Pick<Message, "edit">,
-  item: NonNullable<Awaited<ReturnType<typeof getMarketplaceItem>>>,
-) {
-  await message.edit({
-    embeds: [buildMarketplaceItemEmbed(item)],
-    components: buildMarketplaceItemComponents(item),
-    allowedMentions: { parse: [] },
-  });
-  return "updated" as const;
+  if (newlyExpired.length > 0 && dependencies.syncMenu) {
+    await dependencies.syncMenu().catch((error: unknown) => {
+      logger.warn(
+        { err: error, guildId },
+        "Expired Marketplace items were retired, but the 🛒 Marketplace menu could not be refreshed.",
+      );
+    });
+  }
 }
 
 export async function handleMarketplaceCommand(
@@ -432,6 +545,10 @@ export async function handleMarketplaceButton(
   }
 
   const [, action, id, networkText] = interaction.customId.split(":");
+  if (action === "retry-menu") {
+    await handleMarketplaceRetryMenuButton(interaction, client, guildId, logger);
+    return;
+  }
   if (action === "buyers" || action === "history") {
     const itemId = parsePositiveId(id);
     await handleMarketplaceBuyersButton(interaction, guildId, itemId);
@@ -521,7 +638,7 @@ export async function handleMarketplaceButton(
         result.purchase,
         logger,
       );
-      await refreshMarketplaceMessages(client, guildId, result.item, logger);
+      await refreshMarketplaceMessages(client, guildId, logger);
       const roleNote = result.purchase.awardRoleId
         ? roleAssigned
           ? " The item role was assigned."
@@ -953,24 +1070,21 @@ async function setupMarketplace(
     }
     channelMention = selected.toString();
     const prior = await getMarketplaceSettings(guildId);
+    const activeItems = await getActiveMarketplaceItems(guildId);
+    const menuPayload = buildMarketplaceMenuMessage(activeItems);
     let message: Message | undefined;
-    if (prior?.channelId === selected.id && prior.headerMessageId) {
-      const oldChannel = await client.channels.fetch(prior.channelId);
-      if (oldChannel?.isTextBased()) {
-        const oldMessage = await oldChannel.messages.fetch(prior.headerMessageId).catch(() => null);
-        if (oldMessage) {
-          message = await oldMessage.edit({
-            embeds: [buildMarketplaceHeaderEmbed()],
-            allowedMentions: { parse: [] },
-          });
-        }
+    if (prior?.channelId === selected.id) {
+      const existing = await findExistingMarketplaceMenuMessage(
+        selected as unknown as Parameters<typeof findExistingMarketplaceMenuMessage>[0],
+        prior.headerMessageId,
+        client.user?.id,
+      );
+      if (existing) {
+        message = (await existing.message.edit(menuPayload)) as Message;
       }
     }
     if (!message) {
-      message = await selected.send({
-        embeds: [buildMarketplaceHeaderEmbed()],
-        allowedMentions: { parse: [] },
-      });
+      message = await selected.send(menuPayload);
       createdMessage = message;
     }
     await saveMarketplaceSettings(guildId, selected.id, message.id);
@@ -1069,21 +1183,90 @@ function safeMarketplaceErrorSummary(error: unknown) {
   return message.slice(0, 240);
 }
 
-async function addMarketplaceItem(
-  interaction: ChatInputCommandInteraction,
-  client: Client,
+export async function handleMarketplaceRetryMenuButton(
+  interaction: Pick<
+    ButtonInteraction,
+    "reply" | "deferUpdate" | "editReply" | "memberPermissions" | "guildId"
+  >,
+  client: Pick<Client, "channels"> & { user?: { id?: string } | null },
   guildId: string,
   logger: MarketplaceLogger,
+  dependencies: MarketplaceMenuDependencies = defaultMarketplaceMenuDependencies,
 ) {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const settings = await getMarketplaceSettings(guildId);
-  if (!settings) {
-    await interaction.editReply("Run `/marketplace setup` first to select the marketplace channel.");
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({
+      content: "The AlphaCollective Marketplace is only available in the configured server.",
+      flags: MessageFlags.Ephemeral,
+    });
     return;
   }
-  const channel = await client.channels.fetch(settings.channelId);
-  if (!channel?.isSendable()) {
-    await interaction.editReply("The configured marketplace channel is unavailable or cannot accept messages.");
+  if (!hasMarketplaceStaffPermission(interaction.memberPermissions)) {
+    await interaction.reply({
+      content: "You need the Manage Server permission to update the marketplace menu.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferUpdate();
+  try {
+    await syncMarketplaceMenuMessage(client, guildId, logger, dependencies);
+    await interaction.editReply({
+      content: "Marketplace menu updated.",
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    logger.warn(
+      {
+        guildId,
+        errorName: getErrorName(error),
+        errorCode: getErrorCode(error),
+      },
+      "Marketplace menu retry failed.",
+    );
+    await interaction.editReply({
+      content: "Item saved, but the marketplace menu could not be updated.",
+      components: buildMarketplaceRetryMenuRows(),
+      allowedMentions: { parse: [] },
+    });
+  }
+}
+
+export async function addMarketplaceItem(
+  interaction: ChatInputCommandInteraction,
+  client: Pick<Client, "channels"> & { user?: { id?: string } | null },
+  guildId: string,
+  logger: MarketplaceLogger,
+  dependencies: {
+    getSettings: (guildId: string) => ReturnType<typeof getMarketplaceSettings>;
+    saveSettings: (
+      guildId: string,
+      channelId: string,
+      headerMessageId: string,
+    ) => ReturnType<typeof saveMarketplaceSettings>;
+    createItem: (
+      input: CreateMarketplaceItemInput,
+    ) => ReturnType<typeof createMarketplaceItem>;
+    activateItem: (
+      guildId: string,
+      itemId: number,
+      messageId: string | null,
+    ) => ReturnType<typeof activateMarketplaceItem>;
+    getActiveItems: (
+      guildId: string,
+    ) => ReturnType<typeof getActiveMarketplaceItems>;
+  } = {
+    getSettings: getMarketplaceSettings,
+    saveSettings: saveMarketplaceSettings,
+    createItem: createMarketplaceItem,
+    activateItem: activateMarketplaceItem,
+    getActiveItems: getActiveMarketplaceItems,
+  },
+) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const settings = await dependencies.getSettings(guildId);
+  if (!settings) {
+    await interaction.editReply("Run `/marketplace setup` first to select the marketplace channel.");
     return;
   }
   const guild = interaction.guild;
@@ -1117,35 +1300,38 @@ async function addMarketplaceItem(
     maxPerMember: interaction.options.getInteger("multiple_buy") ?? 1,
   };
   validateMarketplaceItemInput(input);
-  const item = await createMarketplaceItem(input);
-  let messageId: string | undefined;
+  const draftItem = await dependencies.createItem(input);
+  const activeItem = await dependencies.activateItem(guildId, draftItem.id, null);
+
   try {
-    const message = await channel.send({
-      embeds: [buildMarketplaceItemEmbed(item)],
-      components: [],
-      allowedMentions: { parse: [] },
-    });
-    messageId = message.id;
-    const activeItem = await activateMarketplaceItem(guildId, item.id, message.id);
-    await message.edit({
-      embeds: [buildMarketplaceItemEmbed(activeItem)],
-      components: buildMarketplaceItemComponents(activeItem),
-      allowedMentions: { parse: [] },
+    await syncMarketplaceMenuMessage(client, guildId, logger, {
+      getSettings: async () => settings,
+      saveSettings: dependencies.saveSettings,
+      getActiveItems: dependencies.getActiveItems,
     });
   } catch (error) {
-    if (messageId) {
-      const message = await channel.messages.fetch(messageId).catch(() => null);
-      await message?.delete().catch(() => undefined);
-    }
-    await disableMarketplaceItem(guildId, item.id).catch((disableError: unknown) => {
-      logger.error(
-        { err: disableError, guildId, itemId: item.id },
-        "Could not disable an unposted marketplace item.",
-      );
+    logger.warn(
+      {
+        guildId,
+        itemId: activeItem.id,
+        errorName: getErrorName(error),
+        errorCode: getErrorCode(error),
+      },
+      "Marketplace item saved, but the 🛒 Marketplace menu could not be updated.",
+    );
+    await interaction.editReply({
+      content: `Item saved, but the marketplace menu could not be updated. (Item **#${activeItem.id}**: ${escapeMarkdown(activeItem.name)})`,
+      components: buildMarketplaceRetryMenuRows(),
+      allowedMentions: { parse: [] },
     });
-    throw error;
+    return;
   }
-  await interaction.editReply(`Added marketplace item **#${item.id}** in ${channel}.`);
+
+  await interaction.editReply({
+    content: `Added marketplace item **#${activeItem.id}** (${escapeMarkdown(activeItem.name)}) and updated the 🛒 Marketplace menu in <#${settings.channelId}>.`,
+    components: [],
+    allowedMentions: { parse: [] },
+  });
 }
 
 async function assignMarketplaceRole(
@@ -1226,19 +1412,14 @@ async function assertItemPurchasable(
 async function refreshMarketplaceMessages(
   client: Client,
   guildId: string,
-  item: NonNullable<Awaited<ReturnType<typeof getMarketplaceItem>>>,
   logger: MarketplaceLogger,
 ) {
   try {
-    const channel = await client.channels.fetch(item.channelId);
-    if (channel?.isTextBased() && item.messageId) {
-      const message = await channel.messages.fetch(item.messageId);
-      await updateMarketplaceListingMessage(message, item);
-    }
+    await syncMarketplaceMenuMessage(client, guildId, logger);
   } catch (error) {
     logger.warn(
-      { err: error, guildId, itemId: item.id },
-      "Purchase was saved, but the item listing could not be refreshed.",
+      { err: error, guildId },
+      "Purchase was saved, but the 🛒 Marketplace menu could not be refreshed.",
     );
   }
 }
