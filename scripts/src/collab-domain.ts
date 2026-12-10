@@ -2,7 +2,6 @@ import { escapeMarkdown } from "discord.js";
 
 export const collabSubmissionChannelEnv = "COLLAB_SUBMISSIONS_CHANNEL_ID";
 export const collabDeleteOwnerId = "1541106547990470762";
-export const maxCollabSpots = 1_000_000;
 
 export function isValidCollabChannelId(value: string | undefined): value is string {
   return Boolean(value && /^\d{15,22}$/.test(value));
@@ -47,10 +46,6 @@ export function normalizeXProject(value: string): NormalizedXProject | null {
   return { identity, url: `https://x.com/${identity}` };
 }
 
-export function isValidCollabSpots(spots: number) {
-  return Number.isSafeInteger(spots) && spots > 0 && spots <= maxCollabSpots;
-}
-
 export function shouldWarnAboutExistingCollabSubmitters(
   existingDistinctSubmitters: number,
 ) {
@@ -66,14 +61,12 @@ export function collabStatusLabel(status: string): string {
 export function buildCollabSubmissionMessage(input: {
   projectUrl: string;
   submitterUsername: string;
-  spots: number;
 }) {
   const username = escapeMarkdown(input.submitterUsername).replaceAll("@", "@\u200b");
   return [
     "📋 New Collab Submission!",
     `Project: ${input.projectUrl}`,
     `Submitted by: ${username}`,
-    `Spots: ${input.spots}`,
   ].join("\n");
 }
 

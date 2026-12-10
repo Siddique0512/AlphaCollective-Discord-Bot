@@ -1,5 +1,4 @@
 import { SlashCommandBuilder } from "discord.js";
-import { maxCollabSpots } from "./collab-domain";
 
 export function submitCollabCommand() {
   return new SlashCommandBuilder()
@@ -11,14 +10,6 @@ export function submitCollabCommand() {
         .setName("project")
         .setDescription("The project's X handle or profile link")
         .setMaxLength(500)
-        .setRequired(true),
-    )
-    .addIntegerOption((option) =>
-      option
-        .setName("spots")
-        .setDescription("Number of collaboration spots")
-        .setMinValue(1)
-        .setMaxValue(maxCollabSpots)
         .setRequired(true),
     )
     .toJSON();

@@ -7,7 +7,7 @@ export type CollabSubmission = {
   submitterUsername: string;
   projectIdentity: string;
   projectUrl: string;
-  spots: number;
+  spots: number | null;
   status: CollabStatus;
   messageChannelId: string | null;
   messageId: string | null;
@@ -22,7 +22,6 @@ export type NewCollabSubmission = Pick<
   | "submitterUsername"
   | "projectIdentity"
   | "projectUrl"
-  | "spots"
 >;
 
 type QueryResult = { rows: Record<string, unknown>[] };
@@ -65,7 +64,7 @@ function mapSubmission(row: Record<string, unknown>): CollabSubmission {
     submitterUsername: String(row.submitter_username),
     projectIdentity: String(row.project_identity),
     projectUrl: String(row.project_url),
-    spots: Number(row.spots),
+    spots: row.spots == null ? null : Number(row.spots),
     status: String(row.status) as CollabStatus,
     messageChannelId: row.message_channel_id == null
       ? null
@@ -101,8 +100,8 @@ export class PostgresCollabStore implements CollabStore {
       const inserted = await client.query(
         `INSERT INTO alpha_collab_submissions
           (guild_id, submitter_user_id, submitter_username, project_identity,
-           project_url, spots)
-         VALUES ($1, $2, $3, $4, $5, $6)
+           project_url)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (guild_id, submitter_user_id, project_identity) DO NOTHING
          RETURNING ${submissionColumns}`,
         [
@@ -111,7 +110,6 @@ export class PostgresCollabStore implements CollabStore {
           input.submitterUsername,
           input.projectIdentity,
           input.projectUrl,
-          input.spots,
         ],
       );
 

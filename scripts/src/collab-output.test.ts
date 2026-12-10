@@ -9,7 +9,7 @@ import {
 } from "./collab-discord";
 import type { CollabStore } from "./collab-store";
 
-function interaction(project: string, spots = 7) {
+function interaction(project: string) {
   const calls: Array<{ method: string; payload?: unknown }> = [];
   return {
     guildId: "test-guild",
@@ -22,7 +22,9 @@ function interaction(project: string, spots = 7) {
     memberPermissions: null,
     options: {
       getString: () => project,
-      getInteger: () => spots,
+      getInteger: () => {
+        throw new Error("submitcollab must not read a Spots option");
+      },
     },
     calls,
     async deferReply(payload: unknown) {
@@ -44,7 +46,7 @@ function lastContent(calls: Array<{ method: string; payload?: unknown }>) {
     : (payload as { content?: string } | undefined)?.content;
 }
 
-test("local output flow submits Quackiezzz with seven spots, checks status, then checks both projects", async () => {
+test("submitcollab accepts only the project and posts no Spots line", async () => {
   const submissions: Array<Record<string, unknown>> = [];
   const updatedAt = new Date("2026-12-05T10:00:14Z");
   const store = {
@@ -56,7 +58,7 @@ test("local output flow submits Quackiezzz with seven spots, checks status, then
         submitterUsername: input.submitterUsername,
         projectIdentity: input.projectIdentity,
         projectUrl: input.projectUrl,
-        spots: input.spots,
+        spots: null,
         status: "pending",
         messageChannelId: null,
         messageId: null,
@@ -112,8 +114,9 @@ test("local output flow submits Quackiezzz with seven spots, checks status, then
   });
   assert.equal(
     publicPosts[0]?.content,
-    "📋 New Collab Submission!\nProject: https://x.com/quackiezzz\nSubmitted by: Test CM\nSpots: 7",
+    "📋 New Collab Submission!\nProject: https://x.com/quackiezzz\nSubmitted by: Test CM",
   );
+  assert.equal(submissions[0]?.spots, null);
   assert.equal(lastContent(submit.calls), "Your Collab submission was posted.");
 
   const status = interaction("https://x.com/Quackiezzz");

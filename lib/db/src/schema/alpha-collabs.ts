@@ -19,7 +19,7 @@ export const alphaCollabSubmissionsTable = pgTable(
     submitterUsername: text("submitter_username").notNull(),
     projectIdentity: text("project_identity").notNull(),
     projectUrl: text("project_url").notNull(),
-    spots: integer("spots").notNull(),
+    spots: integer("spots"),
     status: text("status").notNull().default("pending"),
     messageChannelId: text("message_channel_id"),
     messageId: text("message_id"),
@@ -43,7 +43,7 @@ export const alphaCollabSubmissionsTable = pgTable(
     ),
     check(
       "alpha_collab_submissions_spots_range",
-      sql`${table.spots} BETWEEN 1 AND 1000000`,
+      sql`${table.spots} IS NULL OR ${table.spots} BETWEEN 1 AND 1000000`,
     ),
     check(
       "alpha_collab_submissions_valid_status",

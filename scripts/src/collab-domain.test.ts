@@ -4,7 +4,6 @@ import {
   buildCollabOutreachCheck,
   buildCollabSubmissionMessage,
   isValidCollabChannelId,
-  isValidCollabSpots,
   normalizeXProject,
   shouldWarnAboutExistingCollabSubmitters,
 } from "./collab-domain";
@@ -17,23 +16,18 @@ test("X profile variants normalize to one identity", () => {
   assert.equal(normalizeXProject("https://x.com/Quackiezzz/status/123"), null);
 });
 
-test("spots and submission channel values are bounded and validated", () => {
-  assert.equal(isValidCollabSpots(7), true);
-  assert.equal(isValidCollabSpots(0), false);
-  assert.equal(isValidCollabSpots(1.5), false);
-  assert.equal(isValidCollabSpots(1_000_001), false);
+test("submission channel values are bounded and validated", () => {
   assert.equal(isValidCollabChannelId("1578778236068823163"), true);
   assert.equal(isValidCollabChannelId(undefined), false);
 });
 
-test("submission copy uses the project, plain submitter name, and spots", () => {
+test("submission copy uses the project and plain submitter name only", () => {
   assert.equal(
     buildCollabSubmissionMessage({
       projectUrl: "https://x.com/quackiezzz",
       submitterUsername: "TestCM",
-      spots: 7,
     }),
-    "📋 New Collab Submission!\nProject: https://x.com/quackiezzz\nSubmitted by: TestCM\nSpots: 7",
+    "📋 New Collab Submission!\nProject: https://x.com/quackiezzz\nSubmitted by: TestCM",
   );
 });
 

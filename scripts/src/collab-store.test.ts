@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { readFile } from "node:fs/promises";
 import { pool } from "@workspace/db";
 import { PostgresCollabStore } from "./collab-store";
 
@@ -16,7 +17,8 @@ test("Collab submissions persist atomically in isolated feature tables", async (
       submitter_username text NOT NULL,
       project_identity text NOT NULL,
       project_url text NOT NULL,
-      spots integer NOT NULL CHECK (spots BETWEEN 1 AND 1000000),
+      spots integer NOT NULL CONSTRAINT alpha_collab_submissions_spots_range
+        CHECK (spots BETWEEN 1 AND 1000000),
       status text NOT NULL DEFAULT 'pending',
       message_channel_id text,
       message_id text,
@@ -24,6 +26,22 @@ test("Collab submissions persist atomically in isolated feature tables", async (
       updated_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (guild_id, submitter_user_id, project_identity)
     )`);
+    await connection.query(
+      `INSERT INTO alpha_collab_submissions
+       (guild_id, submitter_user_id, submitter_username, project_identity, project_url, spots)
+       VALUES ('existing-guild', 'existing-cm', 'Existing CM', 'existing-project',
+         'https://x.com/existing-project', 42)`,
+    );
+    const spotsMigration = await readFile(
+      new URL("../../docs/sql/alpha-collabs-spots-optional.sql", import.meta.url),
+      "utf8",
+    );
+    await connection.query(spotsMigration.replaceAll("public.", "pg_temp."));
+    const preserved = await connection.query(
+      `SELECT spots FROM alpha_collab_submissions
+       WHERE guild_id = 'existing-guild' AND project_identity = 'existing-project'`,
+    );
+    assert.equal(preserved.rows[0]?.spots, 42);
     await connection.query(`CREATE TEMP TABLE alpha_collab_status_history (
       id serial PRIMARY KEY,
       submission_id integer NOT NULL REFERENCES alpha_collab_submissions(id) ON DELETE CASCADE,
@@ -49,11 +67,11 @@ test("Collab submissions persist atomically in isolated feature tables", async (
       submitterUsername: `cm-${userId}`,
       projectIdentity: "quackiezzz",
       projectUrl: "https://x.com/quackiezzz",
-      spots: 7,
     });
 
     const first = await store.createSubmission(submission("cm-1"));
     assert.equal(first.submission.status, "pending");
+    assert.equal(first.submission.spots, null);
     assert.equal(first.duplicate, false);
     assert.equal(first.existingDistinctSubmitters, 0);
     assert.equal(
@@ -82,7 +100,7 @@ test("Collab submissions persist atomically in isolated feature tables", async (
       "reached_out",
     ]);
 
-    assert.equal(await store.deleteAll(), 2);
+    assert.equal(await store.deleteAll(), 3);
     const remainingHistory = await connection.query(
       "SELECT count(*)::int AS count FROM alpha_collab_status_history",
     );

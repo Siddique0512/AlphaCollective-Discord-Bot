@@ -18,7 +18,7 @@ test("Collab commands register the required names and inputs", () => {
   ]);
   assert.deepEqual(
     submitCollabCommand().options?.map((option) => [option.name, option.required]),
-    [["project", true], ["spots", true]],
+    [["project", true]],
   );
   assert.deepEqual(
     collabStatusCommand().options?.map((option) => [option.name, option.required]),

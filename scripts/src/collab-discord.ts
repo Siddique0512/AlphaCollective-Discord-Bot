@@ -24,7 +24,6 @@ import {
   collabStatuses,
   collabSubmissionChannelEnv,
   isValidCollabChannelId,
-  isValidCollabSpots,
   normalizeXProject,
   shouldWarnAboutExistingCollabSubmitters,
   type CollabStatus,
@@ -216,13 +215,8 @@ export async function handleSubmitCollabCommand(
     return;
   }
   const project = normalizeXProject(interaction.options.getString("project", true));
-  const spots = interaction.options.getInteger("spots", true);
   if (!project) {
     await interaction.editReply("Enter a valid X profile URL or handle.");
-    return;
-  }
-  if (!isValidCollabSpots(spots)) {
-    await interaction.editReply(`Spots must be a positive whole number no greater than 1,000,000.`);
     return;
   }
   if (!isValidCollabChannelId(configuredChannelId)) {
@@ -261,7 +255,6 @@ export async function handleSubmitCollabCommand(
       submitterUsername: submitterDisplayName(interaction),
       projectIdentity: project.identity,
       projectUrl: project.url,
-      spots,
     });
   } catch {
     throw new Error("Collab submission storage failed.");
@@ -324,7 +317,6 @@ export async function handleSubmitCollabCommand(
         content: buildCollabSubmissionMessage({
           projectUrl: result.submission.projectUrl,
           submitterUsername: result.submission.submitterUsername,
-          spots: result.submission.spots,
         }),
         components: [buildCollabStatusButton(result.submission.id)],
         allowedMentions: { parse: [] },
