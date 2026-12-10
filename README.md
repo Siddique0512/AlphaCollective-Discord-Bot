@@ -2,7 +2,7 @@
 
 ## Railway setup
 
-1. Create one Railway service from `NFTGuro/AlphaCollective`, using the repository root (`/`).
+1. Create one Railway service from `Siddique0512/AlphaCollective-Discord-Bot` on `main`, using the repository root (`/`).
 2. Use the checked-in `railway.json` configuration, or set the same build and start commands:
    - Build: `pnpm build:railway:bot`
    - Start: `node --enable-source-maps scripts/railway-worker.mjs`
