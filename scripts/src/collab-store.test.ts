@@ -32,16 +32,23 @@ test("Collab submissions persist atomically in isolated feature tables", async (
        VALUES ('existing-guild', 'existing-cm', 'Existing CM', 'existing-project',
          'https://x.com/existing-project', 42)`,
     );
-    const spotsMigration = await readFile(
-      new URL("../../docs/sql/alpha-collabs-spots-optional.sql", import.meta.url),
+    const removeSpotsMigration = await readFile(
+      new URL("../../docs/sql/alpha-collabs-remove-spots.sql", import.meta.url),
       "utf8",
     );
-    await connection.query(spotsMigration.replaceAll("public.", "pg_temp."));
+    await connection.query(removeSpotsMigration.replaceAll("public.", "pg_temp."));
     const preserved = await connection.query(
-      `SELECT spots FROM alpha_collab_submissions
+      `SELECT id, project_url FROM alpha_collab_submissions
        WHERE guild_id = 'existing-guild' AND project_identity = 'existing-project'`,
     );
-    assert.equal(preserved.rows[0]?.spots, 42);
+    assert.equal(preserved.rows.length, 1);
+    assert.equal(preserved.rows[0]?.project_url, "https://x.com/existing-project");
+    const spotsColumn = await connection.query(
+      `SELECT count(*)::int AS count FROM pg_attribute
+       WHERE attrelid = 'pg_temp.alpha_collab_submissions'::regclass
+         AND attname = 'spots' AND NOT attisdropped`,
+    );
+    assert.equal(spotsColumn.rows[0]?.count, 0);
     await connection.query(`CREATE TEMP TABLE alpha_collab_status_history (
       id serial PRIMARY KEY,
       submission_id integer NOT NULL REFERENCES alpha_collab_submissions(id) ON DELETE CASCADE,
@@ -71,7 +78,7 @@ test("Collab submissions persist atomically in isolated feature tables", async (
 
     const first = await store.createSubmission(submission("cm-1"));
     assert.equal(first.submission.status, "pending");
-    assert.equal(first.submission.spots, null);
+    assert.equal("spots" in first.submission, false);
     assert.equal(first.duplicate, false);
     assert.equal(first.existingDistinctSubmitters, 0);
     assert.equal(

@@ -58,7 +58,6 @@ test("submitcollab accepts only the project and posts no Spots line", async () =
         submitterUsername: input.submitterUsername,
         projectIdentity: input.projectIdentity,
         projectUrl: input.projectUrl,
-        spots: null,
         status: "pending",
         messageChannelId: null,
         messageId: null,
@@ -116,7 +115,6 @@ test("submitcollab accepts only the project and posts no Spots line", async () =
     publicPosts[0]?.content,
     "📋 New Collab Submission!\nProject: https://x.com/quackiezzz\nSubmitted by: Test CM",
   );
-  assert.equal(submissions[0]?.spots, null);
   assert.equal(lastContent(submit.calls), "Your Collab submission was posted.");
 
   const status = interaction("https://x.com/Quackiezzz");

@@ -7,7 +7,6 @@ export type CollabSubmission = {
   submitterUsername: string;
   projectIdentity: string;
   projectUrl: string;
-  spots: number | null;
   status: CollabStatus;
   messageChannelId: string | null;
   messageId: string | null;
@@ -64,7 +63,6 @@ function mapSubmission(row: Record<string, unknown>): CollabSubmission {
     submitterUsername: String(row.submitter_username),
     projectIdentity: String(row.project_identity),
     projectUrl: String(row.project_url),
-    spots: row.spots == null ? null : Number(row.spots),
     status: String(row.status) as CollabStatus,
     messageChannelId: row.message_channel_id == null
       ? null
@@ -76,7 +74,7 @@ function mapSubmission(row: Record<string, unknown>): CollabSubmission {
 }
 
 const submissionColumns = `id, guild_id, submitter_user_id, submitter_username,
-  project_identity, project_url, spots, status, message_channel_id, message_id,
+  project_identity, project_url, status, message_channel_id, message_id,
   created_at, updated_at`;
 
 export class PostgresCollabStore implements CollabStore {
