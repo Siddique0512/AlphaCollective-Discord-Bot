@@ -6,11 +6,13 @@ import {
   eq,
   gte,
   inArray,
+  ilike,
   isNotNull,
   lte,
   ne,
   or,
   sum,
+  sql,
 } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
@@ -18,6 +20,7 @@ import {
   alphaBalanceTransactionsTable,
   alphaMarketplaceCheckoutsTable,
   alphaMarketplaceItemsTable,
+  alphaMarketplaceItemRemovalsTable,
   alphaMarketplacePurchasesTable,
   alphaMarketplaceSettingsTable,
   db,
@@ -180,6 +183,54 @@ export async function disableMarketplaceItem(
     );
 }
 
+export async function archiveMarketplaceItem(
+  guildId: string,
+  itemId: number,
+  actorId: string,
+  database: MarketplaceDatabase = db,
+  now = new Date(),
+) {
+  return database.transaction(async (tx) => {
+    const [item] = await tx
+      .select()
+      .from(alphaMarketplaceItemsTable)
+      .where(
+        and(
+          eq(alphaMarketplaceItemsTable.guildId, guildId),
+          eq(alphaMarketplaceItemsTable.id, itemId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!item) throw new MarketplaceError("Marketplace item was not found.");
+    if (item.status === "disabled") return { item, archived: false };
+
+    const [archived] = await tx
+      .update(alphaMarketplaceItemsTable)
+      .set({
+        status: "disabled",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(alphaMarketplaceItemsTable.guildId, guildId),
+          eq(alphaMarketplaceItemsTable.id, itemId),
+        ),
+      )
+      .returning();
+    if (!archived) throw new MarketplaceError("Marketplace item could not be archived.");
+    await tx.insert(alphaMarketplaceItemRemovalsTable).values({
+      itemId: archived.id,
+      guildId: archived.guildId,
+      itemName: archived.name,
+      itemPrice: archived.price,
+      removedBy: actorId,
+      removedAt: now,
+    });
+    return { item: archived, archived: true };
+  });
+}
+
 export async function getMarketplaceItem(
   guildId: string,
   itemId: number,
@@ -196,6 +247,142 @@ export async function getMarketplaceItem(
     )
     .limit(1);
   return item;
+}
+
+export async function searchMarketplaceItems(
+  guildId: string,
+  query: string,
+  options: {
+    includeArchived?: boolean;
+    limit?: number;
+    database?: MarketplaceDatabase;
+  } = {},
+) {
+  const database = options.database ?? db;
+  const normalized = query.trim();
+  const limit = Math.max(1, Math.min(25, Math.floor(options.limit ?? 25)));
+  const filters = [eq(alphaMarketplaceItemsTable.guildId, guildId)];
+  if (normalized) {
+    if (/^\d+$/.test(normalized)) {
+      const itemId = Number(normalized);
+      filters.push(
+        Number.isSafeInteger(itemId) && itemId > 0
+          ? eq(alphaMarketplaceItemsTable.id, itemId)
+          : ilike(alphaMarketplaceItemsTable.name, `%${normalized}%`),
+      );
+    } else {
+      filters.push(ilike(alphaMarketplaceItemsTable.name, `%${normalized}%`));
+    }
+  }
+  if (!options.includeArchived) {
+    filters.push(inArray(alphaMarketplaceItemsTable.status, ["active", "sold_out"]));
+  }
+  return database
+    .select()
+    .from(alphaMarketplaceItemsTable)
+    .where(and(...filters))
+    .orderBy(desc(alphaMarketplaceItemsTable.updatedAt), desc(alphaMarketplaceItemsTable.id))
+    .limit(limit);
+}
+
+export type MarketplaceHistoryEntry = {
+  eventType: "added" | "purchase" | "removed";
+  itemId: number;
+  itemName: string;
+  occurredAt: Date;
+  actorId: string;
+  quantity: number | null;
+  alphaPaid: number | null;
+};
+
+export async function getMarketplaceHistory(
+  guildId: string,
+  options: {
+    itemId?: number;
+    page?: number;
+    pageSize?: number;
+    database?: MarketplaceDatabase;
+  } = {},
+) {
+  const database = options.database ?? db;
+  const pageSize = Math.max(1, Math.min(20, Math.floor(options.pageSize ?? 8)));
+  const page = Math.max(1, Math.floor(options.page ?? 1));
+  const offset = (page - 1) * pageSize;
+  const itemFilter = options.itemId === undefined
+    ? sql``
+    : sql`AND item_id = ${options.itemId}`;
+  const events = sql`
+    SELECT
+      'added'::text AS event_type,
+      item.id AS item_id,
+      item.name AS item_name,
+      item.created_at AS occurred_at,
+      item.created_by AS actor_id,
+      NULL::integer AS quantity,
+      NULL::integer AS alpha_paid
+    FROM alpha_marketplace_items item
+    WHERE item.guild_id = ${guildId}
+      AND item.status <> 'draft'
+    UNION ALL
+    SELECT
+      'purchase'::text AS event_type,
+      purchase.item_id AS item_id,
+      item.name AS item_name,
+      purchase.created_at AS occurred_at,
+      purchase.user_id AS actor_id,
+      purchase.quantity AS quantity,
+      purchase.total_price AS alpha_paid
+    FROM alpha_marketplace_purchases purchase
+    JOIN alpha_marketplace_items item
+      ON item.id = purchase.item_id AND item.guild_id = purchase.guild_id
+    WHERE purchase.guild_id = ${guildId}
+    UNION ALL
+    SELECT
+      'removed'::text AS event_type,
+      removal.item_id AS item_id,
+      removal.item_name AS item_name,
+      removal.removed_at AS occurred_at,
+      removal.removed_by AS actor_id,
+      NULL::integer AS quantity,
+      NULL::integer AS alpha_paid
+    FROM alpha_marketplace_item_removals removal
+    WHERE removal.guild_id = ${guildId}
+  `;
+  const countResult = await database.execute(sql`
+    WITH events AS (${events})
+    SELECT count(*)::int AS total
+    FROM events
+    WHERE TRUE ${itemFilter}
+  `);
+  const total = Number(countResult.rows[0]?.total ?? 0);
+  const rowsResult = await database.execute(sql`
+    WITH events AS (${events})
+    SELECT event_type, item_id, item_name, occurred_at, actor_id, quantity, alpha_paid
+    FROM events
+    WHERE TRUE ${itemFilter}
+    ORDER BY occurred_at DESC, item_id DESC, event_type ASC
+    LIMIT ${pageSize}
+    OFFSET ${offset}
+  `);
+  const entries = rowsResult.rows.map((row) => {
+    const value = row as Record<string, unknown>;
+    return {
+      eventType: String(value.event_type) as MarketplaceHistoryEntry["eventType"],
+      itemId: Number(value.item_id),
+      itemName: String(value.item_name),
+      occurredAt: new Date(value.occurred_at as string | number | Date),
+      actorId: String(value.actor_id),
+      quantity: value.quantity === null ? null : Number(value.quantity),
+      alphaPaid: value.alpha_paid === null ? null : Number(value.alpha_paid),
+    };
+  });
+  return {
+    entries,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
 }
 
 export async function listMarketplaceItemsForRefresh(

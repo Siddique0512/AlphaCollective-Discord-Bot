@@ -72,6 +72,29 @@ export const alphaMarketplaceItemsTable = pgTable(
   ],
 );
 
+export const alphaMarketplaceItemRemovalsTable = pgTable(
+  "alpha_marketplace_item_removals",
+  {
+    itemId: integer("item_id")
+      .primaryKey()
+      .references(() => alphaMarketplaceItemsTable.id, { onDelete: "restrict" }),
+    guildId: text("guild_id").notNull(),
+    itemName: text("item_name").notNull(),
+    itemPrice: integer("item_price").notNull(),
+    removedBy: text("removed_by").notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("alpha_marketplace_item_removals_guild_removed_idx").on(
+      table.guildId,
+      table.removedAt,
+    ),
+    check("alpha_marketplace_item_removals_positive_price", sql`${table.itemPrice} > 0`),
+  ],
+);
+
 export const alphaMarketplaceCheckoutsTable = pgTable(
   "alpha_marketplace_checkouts",
   {

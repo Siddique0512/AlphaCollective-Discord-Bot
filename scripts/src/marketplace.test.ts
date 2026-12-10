@@ -6,9 +6,13 @@ import { marketplaceCommand } from "./marketplace-command";
 import {
   addMarketplaceItem,
   canMarketplaceBotAssignRole,
+  handleMarketplaceAutocomplete,
   handleMarketplaceBuyersButton,
   handleMarketplaceItemSelect,
+  handleMarketplaceHistoryCommand,
+  handleMarketplaceHistoryPageButton,
   handleMarketplaceModal,
+  handleMarketplaceRemovalButton,
   handleMarketplaceRetryMenuButton,
   handleMarketplaceWalletsButton,
   handleMarketplaceWalletsPageButton,
@@ -31,8 +35,11 @@ import {
 } from "./marketplace-service";
 import {
   buildMarketplaceHeaderEmbed,
+  buildMarketplaceHistoryContent,
+  buildMarketplaceHistoryPageRows,
   buildMarketplaceMenuComponents,
   buildMarketplaceMenuMessage,
+  buildMarketplaceRemoveConfirmation,
   buildMarketplacePurchaseModal,
   buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletsReply,
@@ -356,6 +363,181 @@ test("marketplace menu uses the dark 🛒 Marketplace embed and deduplicated alp
   const emptySelect = buildMarketplaceMenuComponents([])[0]!.toJSON().components[0]!;
   assert.equal(emptySelect.custom_id, "alpha-marketplace:items");
   assert.equal(emptySelect.disabled, true);
+});
+
+test("remove confirmation is private and identifies item, ID, price, and safe controls", () => {
+  const confirmation = buildMarketplaceRemoveConfirmation({
+    id: 13,
+    guildId: "guild",
+    name: "Test item",
+    description: null,
+    price: 10,
+    quantity: 2,
+    awardRoleId: null,
+    chain: null,
+    roleGateId: null,
+    maxPerMember: 1,
+    captchaHash: null,
+    channelId: "channel",
+    messageId: null,
+    status: "active",
+    createdBy: "staff",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  }, "staff-user");
+  assert.match(confirmation.content, /Test item \(#13\)|Test item.*#13/);
+  assert.match(confirmation.content, /10 Alpha\$/);
+  const buttons = confirmation.components[0]!.toJSON().components;
+  assert.deepEqual(buttons.map((button) => ("label" in button ? button.label : "")), ["Confirm", "Cancel"]);
+  assert.match("custom_id" in buttons[0]! ? buttons[0].custom_id : "", /remove-confirm:13:staff-user$/);
+  assert.match("custom_id" in buttons[1]! ? buttons[1].custom_id : "", /remove-cancel:13:staff-user$/);
+  assert.deepEqual(confirmation.allowedMentions.parse, []);
+});
+
+test("history output is private, paginated, and shows add, purchase, and removal actors", () => {
+  const entries = [
+    {
+      eventType: "purchase" as const,
+      itemId: 13,
+      itemName: "test",
+      occurredAt: new Date("2026-12-11T12:00:00Z"),
+      actorId: "buyer",
+      quantity: 2,
+      alphaPaid: 20,
+    },
+    {
+      eventType: "removed" as const,
+      itemId: 13,
+      itemName: "test",
+      occurredAt: new Date("2026-12-11T11:00:00Z"),
+      actorId: "staff",
+      quantity: null,
+      alphaPaid: null,
+    },
+    {
+      eventType: "added" as const,
+      itemId: 13,
+      itemName: "test",
+      occurredAt: new Date("2026-12-10T11:00:00Z"),
+      actorId: "creator",
+      quantity: null,
+      alphaPaid: null,
+    },
+  ];
+  const content = buildMarketplaceHistoryContent(entries, 2, 3, { id: 13, name: "test" });
+  assert.match(content, /Marketplace History — test \(#13\)/);
+  assert.match(content, /Purchase.*test \(#13\)[\s\S]*Quantity: 2 • Paid: 20 Alpha\$[\s\S]*<@buyer>/);
+  assert.match(content, /Removed[\s\S]*<@staff>/);
+  assert.match(content, /Added[\s\S]*<@creator>/);
+  assert.match(content, /Page 2 of 3/);
+
+  const rows = buildMarketplaceHistoryPageRows(2, 3, 13);
+  const buttons = rows[0]!.toJSON().components;
+  assert.deepEqual(buttons.map((button) => ("label" in button ? button.label : "")), ["Previous", "2/3", "Next"]);
+  assert.match("custom_id" in buttons[0]! ? buttons[0].custom_id : "", /history:1:13$/);
+  assert.match("custom_id" in buttons[2]! ? buttons[2].custom_id : "", /history:3:13$/);
+  assert.equal(buildMarketplaceHistoryPageRows(1, 1).length, 0);
+});
+
+test("remove confirmation archives once and immediately synchronizes the public dropdown", async () => {
+  let archived = false;
+  let removalEvents = 0;
+  let menuSyncs = 0;
+  const replies: any[] = [];
+  const item = {
+    id: 13,
+    guildId: "guild-1",
+    name: "Test item",
+    description: null,
+    price: 10,
+    quantity: 1,
+    awardRoleId: null,
+    chain: null,
+    roleGateId: null,
+    maxPerMember: 1,
+    captchaHash: null,
+    channelId: "channel",
+    messageId: null,
+    status: "active",
+    createdBy: "staff",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const interaction = {
+    guildId: "guild-1",
+    user: { id: "staff-user" },
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
+    deferUpdate: async () => {},
+    editReply: async (payload: unknown) => { replies.push(payload); },
+    reply: async (payload: unknown) => { replies.push(payload); },
+  } as unknown as import("discord.js").ButtonInteraction;
+  const client = { channels: {} } as unknown as Parameters<typeof handleMarketplaceRemovalButton>[1];
+  const logger = { warn() {} } as unknown as Parameters<typeof handleMarketplaceRemovalButton>[3];
+  const dependencies = {
+    archive: async (_guildId: string, itemId: number, actorId: string) => {
+      assert.equal(itemId, 13);
+      assert.equal(actorId, "staff-user");
+      if (archived) return { item: { ...item, status: "disabled" }, archived: false } as never;
+      archived = true;
+      removalEvents++;
+      return { item: { ...item, status: "disabled" }, archived: true } as never;
+    },
+    syncMenu: async () => {
+      menuSyncs++;
+      const row = buildMarketplaceMenuComponents([
+        { ...item, status: archived ? "disabled" : "active" } as never,
+      ])[0]!.toJSON();
+      assert.equal(row.components[0]?.disabled, true);
+    },
+  };
+
+  for (let click = 0; click < 2; click++) {
+    await handleMarketplaceRemovalButton(
+      interaction,
+      client,
+      "guild-1",
+      logger,
+      true,
+      13,
+      "staff-user",
+      dependencies as never,
+    );
+  }
+  assert.equal(removalEvents, 1);
+  assert.equal(menuSyncs, 2);
+  assert.match(replies[0].content, /archived and removed from the dropdown/i);
+  assert.match(replies[1].content, /already archived/i);
+});
+
+test("nonstaff cannot confirm a Marketplace removal or trigger storage/menu changes", async () => {
+  let archiveCalls = 0;
+  let syncCalls = 0;
+  const replies: unknown[] = [];
+  const interaction = {
+    guildId: "guild-1",
+    user: { id: "member" },
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel),
+    reply: async (payload: unknown) => { replies.push(payload); },
+    deferUpdate: async () => {},
+    editReply: async (payload: unknown) => { replies.push(payload); },
+  } as unknown as import("discord.js").ButtonInteraction;
+  await handleMarketplaceRemovalButton(
+    interaction,
+    { channels: {} } as unknown as Parameters<typeof handleMarketplaceRemovalButton>[1],
+    "guild-1",
+    { warn() {} } as unknown as Parameters<typeof handleMarketplaceRemovalButton>[3],
+    true,
+    13,
+    "member",
+    {
+      archive: async () => { archiveCalls++; throw new Error("must not archive"); },
+      syncMenu: async () => { syncCalls++; },
+    } as never,
+  );
+  assert.equal(archiveCalls, 0);
+  assert.equal(syncCalls, 0);
+  assert.match(JSON.stringify(replies), /Only the Marketplace staff member/i);
+  assert.doesNotMatch(JSON.stringify(replies), /must not archive/);
 });
 
 test("failed marketplace role rewards retry after a bounded backoff without repeat calls", async () => {
@@ -850,6 +1032,8 @@ test("marketplace command is staff scoped and add-item options contain no CAPTCH
   assert.ok(names?.includes("setup"));
   assert.ok(names?.includes("add"));
   assert.ok(names?.includes("item"));
+  assert.ok(names?.includes("remove"));
+  assert.ok(names?.includes("history"));
   const addGroup = command.options?.find((option) => option.name === "add");
   assert.ok(addGroup && "options" in addGroup);
   const addItem = addGroup.options?.find((option) => option.name === "item");
@@ -862,6 +1046,164 @@ test("marketplace command is staff scoped and add-item options contain no CAPTCH
   const setupOption = command.options?.find((option) => option.name === "setup");
   assert.ok(setupOption && "options" in setupOption);
   assert.equal(setupOption.options?.[0]?.required, true);
+
+  const removeGroup = command.options?.find((option) => option.name === "remove");
+  assert.ok(removeGroup && "options" in removeGroup);
+  const removeItem = removeGroup.options?.find((option) => option.name === "item");
+  assert.ok(removeItem && "options" in removeItem);
+  assert.equal(removeItem.options?.[0]?.name, "item");
+  assert.equal(removeItem.options?.[0]?.required, true);
+  assert.equal((removeItem.options?.[0] as { autocomplete?: boolean })?.autocomplete, true);
+
+  const history = command.options?.find((option) => option.name === "history");
+  assert.ok(history && "options" in history);
+  assert.equal(history.options?.[0]?.name, "item");
+  assert.equal(history.options?.[0]?.required, false);
+  assert.equal((history.options?.[0] as { autocomplete?: boolean })?.autocomplete, true);
+});
+
+test("Marketplace autocomplete restricts staff and includes archived items only for history", async () => {
+  const responses: unknown[] = [];
+  const item = {
+    id: 13,
+    name: "Archived Test",
+    price: 10,
+    status: "disabled",
+  };
+  const interaction = {
+    guildId: "guild-1",
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
+    options: {
+      getSubcommandGroup: () => null,
+      getSubcommand: () => "history",
+      getFocused: () => ({ name: "item", value: "arch" }),
+    },
+    respond: async (choices: unknown[]) => { responses.push(choices); },
+  } as unknown as import("discord.js").AutocompleteInteraction;
+  let includeArchived: boolean | undefined;
+  await handleMarketplaceAutocomplete(interaction, "guild-1", {
+    searchItems: async (_guildId, query, options) => {
+      assert.equal(query, "arch");
+      includeArchived = options?.includeArchived;
+      return [item] as never;
+    },
+  });
+  assert.equal(includeArchived, true);
+  assert.deepEqual(responses[0], [{
+    name: "#13 Archived Test • 10 Alpha$",
+    value: "13",
+  }]);
+
+  responses.length = 0;
+  const removeInteraction = {
+    ...interaction,
+    options: {
+      getSubcommandGroup: () => "remove",
+      getSubcommand: () => "item",
+      getFocused: () => ({ name: "item", value: "arch" }),
+    },
+    respond: async (choices: unknown[]) => { responses.push(choices); },
+  } as unknown as import("discord.js").AutocompleteInteraction;
+  await handleMarketplaceAutocomplete(removeInteraction, "guild-1", {
+    searchItems: async (_guildId, _query, options) => {
+      includeArchived = options?.includeArchived;
+      return [];
+    },
+  });
+  assert.equal(includeArchived, false);
+
+  responses.length = 0;
+  const unauthorized = {
+    ...interaction,
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel),
+    respond: async (choices: unknown[]) => { responses.push(choices); },
+  } as unknown as import("discord.js").AutocompleteInteraction;
+  let queried = false;
+  await handleMarketplaceAutocomplete(unauthorized, "guild-1", {
+    searchItems: async () => { queried = true; return []; },
+  });
+  assert.equal(queried, false);
+  assert.deepEqual(responses[0], []);
+});
+
+test("Marketplace history command privately returns filtered archived activity and page buttons", async () => {
+  const replies: any[] = [];
+  const item = { id: 13, name: "Archived Test", status: "disabled" };
+  const interaction = {
+    deferReply: async (payload: unknown) => { replies.push({ method: "defer", payload }); },
+    editReply: async (payload: unknown) => { replies.push({ method: "edit", payload }); },
+    options: { getString: () => "13" },
+  } as unknown as import("discord.js").ChatInputCommandInteraction;
+  let filter: number | undefined;
+  await handleMarketplaceHistoryCommand(interaction, "guild-1", {
+    getItem: async (_guildId, id) => {
+      assert.equal(id, 13);
+      return item as never;
+    },
+    searchItems: async () => [],
+    getHistory: async (_guildId, options) => {
+      filter = options?.itemId;
+      return {
+        entries: [{
+          eventType: "removed" as const,
+          itemId: 13,
+          itemName: "Archived Test",
+          occurredAt: new Date("2026-12-11T12:00:00Z"),
+          actorId: "staff",
+          quantity: null,
+          alphaPaid: null,
+        }],
+        page: 1,
+        pageSize: 5,
+        total: 6,
+        totalPages: 2,
+      };
+    },
+  });
+  assert.equal(replies[0].payload.flags, MessageFlags.Ephemeral);
+  assert.equal(filter, 13);
+  assert.match(replies[1].payload.content, /Archived Test \(#13\)/);
+  assert.match(replies[1].payload.content, /Removed[\s\S]*<@staff>/);
+  assert.deepEqual(replies[1].payload.allowedMentions, { parse: [] });
+  assert.equal(replies[1].payload.components.length, 1);
+});
+
+test("Marketplace history pagination rechecks staff permission and stays private", async () => {
+  const replies: any[] = [];
+  let loaded = false;
+  const interaction = {
+    guildId: "guild-1",
+    memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
+    deferUpdate: async () => { replies.push({ method: "deferUpdate" }); },
+    editReply: async (payload: unknown) => { replies.push({ method: "editReply", payload }); },
+    reply: async (payload: unknown) => { replies.push({ method: "reply", payload }); },
+  } as unknown as import("discord.js").ButtonInteraction;
+  await handleMarketplaceHistoryPageButton(interaction, "guild-1", 2, "13", {
+    getItem: async () => ({ id: 13, name: "Archived Test", status: "disabled" }) as never,
+    getHistory: async (_guildId, options) => {
+      loaded = true;
+      assert.equal(options?.itemId, 13);
+      return {
+        entries: [{
+          eventType: "purchase" as const,
+          itemId: 13,
+          itemName: "Archived Test",
+          occurredAt: new Date("2026-12-11T12:00:00Z"),
+          actorId: "buyer",
+          quantity: 1,
+          alphaPaid: 10,
+        }],
+        page: 2,
+        pageSize: 5,
+        total: 6,
+        totalPages: 2,
+      };
+    },
+  });
+  assert.equal(loaded, true);
+  assert.equal(replies[0].method, "deferUpdate");
+  assert.match(replies[1].payload.content, /Paid: 10 Alpha\$/);
+  assert.deepEqual(replies[1].payload.allowedMentions, { parse: [] });
 });
 
 test("marketplace setup reports the actual missing schema and permission errors", () => {

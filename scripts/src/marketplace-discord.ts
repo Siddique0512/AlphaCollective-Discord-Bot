@@ -5,6 +5,7 @@ import {
   REST,
   Routes,
   type APIApplicationCommand,
+  type AutocompleteInteraction,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Client,
@@ -21,6 +22,7 @@ import type {
 } from "@workspace/db";
 import {
   activateMarketplaceItem,
+  archiveMarketplaceItem,
   cancelMarketplaceCheckout,
   clearMarketplaceListingMessage,
   confirmMarketplaceCheckout,
@@ -33,6 +35,7 @@ import {
   getMarketplaceItem,
   getMarketplaceCheckoutItem,
   getMarketplaceSettings,
+  getMarketplaceHistory,
   hasMarketplaceRoleGate,
   listMarketplaceItemBuyers,
   listMarketplaceListingsPendingRemoval,
@@ -40,6 +43,7 @@ import {
   listMarketplaceRoleRetries,
   marketplaceCheckoutCost,
   saveMarketplaceSettings,
+  searchMarketplaceItems,
   setMarketplaceRoleStatus,
   toWalletNetwork,
   validateMarketplaceItemInput,
@@ -50,14 +54,19 @@ import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
   buildConfirmPurchaseRows,
   buildMarketplaceConfirmationEmbed,
+  buildMarketplaceHistoryContent,
+  buildMarketplaceHistoryPageRows,
   buildMarketplaceItemsConfirmationEmbed,
   buildMarketplaceMenuMessage,
+  buildMarketplaceRemoveConfirmation,
+  buildMarketplaceRemoveSearchRows,
   buildMarketplacePurchaseModal,
   buildMarketplaceRetryMenuRows,
   buildNetworkChoiceRows,
   buildPrivateMarketplaceBuyersReply,
   buildPrivateMarketplaceWalletsReply,
   marketplaceButtonPrefix,
+  marketplaceHistoryPageSize,
   marketplaceItemsSelectId,
   marketplaceMenuTitle,
   marketplaceRetryMenuButtonId,
@@ -517,16 +526,370 @@ export async function handleMarketplaceCommand(
     await addMarketplaceItem(interaction, client, guildId, logger);
     return;
   }
+  if (group === "remove" && subcommand === "item") {
+    await handleMarketplaceRemoveItemCommand(interaction, guildId);
+    return;
+  }
 
   switch (subcommand) {
     case "setup":
       await setupMarketplace(interaction, client, guildId, logger);
+      return;
+    case "history":
+      await handleMarketplaceHistoryCommand(interaction, guildId);
       return;
     default:
       await interaction.reply({
         content: "That marketplace action is not available.",
         flags: MessageFlags.Ephemeral,
       });
+  }
+}
+
+export async function handleMarketplaceAutocomplete(
+  interaction: AutocompleteInteraction,
+  guildId: string,
+  dependencies: {
+    searchItems: typeof searchMarketplaceItems;
+  } = {
+    searchItems: searchMarketplaceItems,
+  },
+) {
+  if (
+    interaction.guildId !== guildId ||
+    !hasMarketplaceStaffPermission(interaction.memberPermissions)
+  ) {
+    await interaction.respond([]);
+    return;
+  }
+  const group = interaction.options.getSubcommandGroup(false);
+  const subcommand = interaction.options.getSubcommand();
+  const focused = interaction.options.getFocused(true);
+  if (focused.name !== "item") {
+    await interaction.respond([]);
+    return;
+  }
+  const includeArchived = group !== "remove" || subcommand !== "item";
+  try {
+    const items = await dependencies.searchItems(guildId, String(focused.value), {
+      includeArchived,
+      limit: 25,
+    });
+    await interaction.respond(
+      items.map((item) => ({
+        name: `#${item.id} ${item.name} • ${item.price.toLocaleString()} Alpha$`.slice(0, 100),
+        value: String(item.id),
+      })),
+    );
+  } catch {
+    await interaction.respond([]);
+  }
+}
+
+async function handleMarketplaceRemoveItemCommand(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const query = interaction.options.getString("item", true).trim();
+  let items = /^\d+$/.test(query)
+    ? [await getMarketplaceItem(guildId, parsePositiveId(query))].filter(
+        (item): item is NonNullable<typeof item> => Boolean(item),
+      )
+    : await searchMarketplaceItems(guildId, query, { includeArchived: false });
+  items = items.filter((item) => item.status === "active" || item.status === "sold_out");
+  if (items.length === 0) {
+    await interaction.editReply({
+      content: "No available Marketplace item matched that name or ID.",
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+  if (items.length === 1) {
+    const item = items[0]!;
+    await interaction.editReply(
+      buildMarketplaceRemoveConfirmation(item, interaction.user.id),
+    );
+    return;
+  }
+  await interaction.editReply({
+    content: `Found ${items.length} matching items. Select the item to archive:`,
+    components: buildMarketplaceRemoveSearchRows(items, interaction.user.id),
+    allowedMentions: { parse: [] },
+  });
+}
+
+export async function handleMarketplaceRemoveSelect(
+  interaction: StringSelectMenuInteraction,
+  guildId: string,
+) {
+  const actorId = interaction.customId.split(":")[3] ?? "";
+  if (
+    interaction.guildId !== guildId ||
+    interaction.user.id !== actorId ||
+    !hasMarketplaceStaffPermission(interaction.memberPermissions)
+  ) {
+    await interaction.reply({
+      content: "Only the Marketplace staff member who started this search can continue.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferUpdate();
+  try {
+    const itemId = parsePositiveId(interaction.values[0]);
+    const item = await getMarketplaceItem(guildId, itemId);
+    if (!item || (item.status !== "active" && item.status !== "sold_out")) {
+      await interaction.editReply({
+        content: "This Marketplace item is no longer available to remove.",
+        components: [],
+      });
+      return;
+    }
+    await interaction.editReply(
+      buildMarketplaceRemoveConfirmation(item, interaction.user.id),
+    );
+  } catch {
+    await interaction.editReply({
+      content: "The Marketplace item could not be loaded. Please run the search again.",
+      components: [],
+    });
+  }
+}
+
+export async function handleMarketplaceRemovalButton(
+  interaction: ButtonInteraction,
+  client: Pick<Client, "channels"> & { user?: { id?: string } | null },
+  guildId: string,
+  logger: MarketplaceLogger,
+  confirm: boolean,
+  itemId: number,
+  actorId: string,
+  dependencies: {
+    archive: typeof archiveMarketplaceItem;
+    syncMenu: typeof syncMarketplaceMenuMessage;
+  } = {
+    archive: archiveMarketplaceItem,
+    syncMenu: syncMarketplaceMenuMessage,
+  },
+) {
+  if (
+    interaction.guildId !== guildId ||
+    interaction.user.id !== actorId ||
+    !hasMarketplaceStaffPermission(interaction.memberPermissions)
+  ) {
+    await interaction.reply({
+      content: "Only the Marketplace staff member who started this removal can continue.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferUpdate();
+  if (!confirm) {
+    await interaction.editReply({
+      content: "Marketplace item removal cancelled. The item was not changed.",
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+  try {
+    const result = await dependencies.archive(
+      guildId,
+      itemId,
+      interaction.user.id,
+    );
+    try {
+      await dependencies.syncMenu(client, guildId, logger);
+    } catch (error) {
+      logger.warn(
+        {
+          guildId,
+          itemId,
+          errorName: getErrorName(error),
+          errorCode: getErrorCode(error),
+        },
+        "Marketplace item was archived, but its dropdown could not be updated.",
+      );
+      await interaction.editReply({
+        content: "Item archived, but the marketplace menu could not be updated.",
+        components: buildMarketplaceRetryMenuRows(),
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.editReply({
+      content: result.archived
+        ? `Marketplace item **#${itemId}** was archived and removed from the dropdown. Purchase history was kept.`
+        : `Marketplace item **#${itemId}** was already archived. The dropdown is up to date.`,
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    logger.warn(
+      {
+        guildId,
+        itemId,
+        errorName: getErrorName(error),
+        errorCode: getErrorCode(error),
+      },
+      "Marketplace item archive failed.",
+    );
+    await interaction.editReply({
+      content: ["42703", "42P01"].includes(getErrorCode(error) ?? "")
+        ? "Marketplace removal history storage is not installed. Apply docs/sql/alpha-marketplace-history.sql and retry."
+        : "Marketplace item could not be archived. No purchase history was deleted.",
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+  }
+}
+
+export async function handleMarketplaceHistoryCommand(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+  dependencies: {
+    getItem: typeof getMarketplaceItem;
+    searchItems: typeof searchMarketplaceItems;
+    getHistory: typeof getMarketplaceHistory;
+  } = {
+    getItem: getMarketplaceItem,
+    searchItems: searchMarketplaceItems,
+    getHistory: getMarketplaceHistory,
+  },
+) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  let filterItemId: number | undefined;
+  let filteredItem: AlphaMarketplaceItem | undefined;
+  const filterText = interaction.options.getString("item")?.trim();
+  if (filterText) {
+    if (/^\d+$/.test(filterText)) {
+      filterItemId = parsePositiveId(filterText);
+      filteredItem = await dependencies.getItem(guildId, filterItemId);
+    } else {
+      const matching = await dependencies.searchItems(guildId, filterText, {
+        includeArchived: true,
+      });
+      if (matching.length !== 1) {
+        await interaction.editReply({
+          content: matching.length === 0
+            ? "No Marketplace item matched that name. Use the item suggestions to search archived items too."
+            : "Several items match that name. Select the exact item from the autocomplete suggestions.",
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      filteredItem = matching[0];
+      filterItemId = filteredItem?.id;
+    }
+    if (!filteredItem) {
+      await interaction.editReply({
+        content: "No Marketplace item matched that ID.",
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+  }
+  try {
+    const result = await dependencies.getHistory(guildId, {
+      itemId: filterItemId,
+      page: 1,
+      pageSize: marketplaceHistoryPageSize,
+    });
+    await interaction.editReply({
+      content: buildMarketplaceHistoryContent(
+        result.entries,
+        result.page,
+        result.totalPages,
+        filteredItem,
+      ),
+      components: buildMarketplaceHistoryPageRows(
+        result.page,
+        result.totalPages,
+        filterItemId,
+      ),
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    await interaction.editReply({
+      content: ["42703", "42P01"].includes(getErrorCode(error) ?? "")
+        ? "Marketplace history storage is not installed. Apply docs/sql/alpha-marketplace-history.sql and retry."
+        : "Marketplace history could not be loaded. Please try again later.",
+      allowedMentions: { parse: [] },
+    });
+  }
+}
+
+export async function handleMarketplaceHistoryPageButton(
+  interaction: ButtonInteraction,
+  guildId: string,
+  requestedPage: number,
+  filterValue: string,
+  dependencies: {
+    getItem: typeof getMarketplaceItem;
+    getHistory: typeof getMarketplaceHistory;
+  } = {
+    getItem: getMarketplaceItem,
+    getHistory: getMarketplaceHistory,
+  },
+) {
+  if (
+    interaction.guildId !== guildId ||
+    !hasMarketplaceStaffPermission(interaction.memberPermissions)
+  ) {
+    await interaction.reply({
+      content: "Only authorized Marketplace staff can view history.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferUpdate();
+  const filterItemId = filterValue === "all"
+    ? undefined
+    : parsePositiveId(filterValue);
+  try {
+    const filteredItem = filterItemId === undefined
+      ? undefined
+      : await dependencies.getItem(guildId, filterItemId);
+    if (filterItemId !== undefined && !filteredItem) {
+      await interaction.editReply({
+        content: "This Marketplace item is no longer available in history.",
+        components: [],
+      });
+      return;
+    }
+    let result = await dependencies.getHistory(guildId, {
+      itemId: filterItemId,
+      page: requestedPage,
+      pageSize: marketplaceHistoryPageSize,
+    });
+    if (requestedPage > result.totalPages) {
+      result = await dependencies.getHistory(guildId, {
+        itemId: filterItemId,
+        page: result.totalPages,
+        pageSize: marketplaceHistoryPageSize,
+      });
+    }
+    await interaction.editReply({
+      content: buildMarketplaceHistoryContent(
+        result.entries,
+        result.page,
+        result.totalPages,
+        filteredItem,
+      ),
+      components: buildMarketplaceHistoryPageRows(
+        result.page,
+        result.totalPages,
+        filterItemId,
+      ),
+      allowedMentions: { parse: [] },
+    });
+  } catch {
+    await interaction.editReply({
+      content: "Marketplace history could not be loaded. Please try again later.",
+      components: [],
+      allowedMentions: { parse: [] },
+    });
   }
 }
 
@@ -547,6 +910,27 @@ export async function handleMarketplaceButton(
   const [, action, id, networkText] = interaction.customId.split(":");
   if (action === "retry-menu") {
     await handleMarketplaceRetryMenuButton(interaction, client, guildId, logger);
+    return;
+  }
+  if (action === "remove-confirm" || action === "remove-cancel") {
+    await handleMarketplaceRemovalButton(
+      interaction,
+      client,
+      guildId,
+      logger,
+      action === "remove-confirm",
+      parsePositiveId(id),
+      networkText ?? "",
+    );
+    return;
+  }
+  if (action === "history") {
+    await handleMarketplaceHistoryPageButton(
+      interaction,
+      guildId,
+      parsePositiveId(id),
+      networkText ?? "all",
+    );
     return;
   }
   if (action === "buyers" || action === "history") {

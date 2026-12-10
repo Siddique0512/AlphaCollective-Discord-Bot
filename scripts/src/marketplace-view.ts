@@ -15,6 +15,7 @@ import type {
   listMarketplaceItemBuyers,
   listMarketplaceItemWallets,
 } from "./marketplace-service";
+import type { MarketplaceHistoryEntry } from "./marketplace-service";
 
 type MarketplaceBuyer = Awaited<ReturnType<typeof listMarketplaceItemBuyers>>[number];
 type MarketplaceBuyerWallet = Awaited<
@@ -25,6 +26,7 @@ export const marketplaceButtonPrefix = "alpha-marketplace";
 export const marketplaceItemsSelectId = `${marketplaceButtonPrefix}:items`;
 export const marketplaceRetryMenuButtonId = `${marketplaceButtonPrefix}:retry-menu`;
 export const marketplaceMenuTitle = "🛒 Marketplace";
+export const marketplaceHistoryPageSize = 5;
 const marketplaceWalletsPageSize = 10;
 const maxDropdownOptions = 25;
 
@@ -113,6 +115,112 @@ export function buildMarketplaceRetryMenuRows() {
         .setCustomId(marketplaceRetryMenuButtonId)
         .setLabel("Retry Menu Update")
         .setStyle(ButtonStyle.Primary),
+    ),
+  ];
+}
+
+export function buildMarketplaceRemoveConfirmation(
+  item: AlphaMarketplaceItem,
+  userId: string,
+) {
+  const content = [
+    "**Confirm Marketplace item removal**",
+    "",
+    `**${escapeMarkdown(item.name)}** • Item #${item.id}`,
+    `Price: **${item.price.toLocaleString()} Alpha$**`,
+    "",
+    "This archives the item and removes it from the public dropdown. Existing purchase history will be kept.",
+  ].join("\n");
+  const components = [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:remove-confirm:${item.id}:${userId}`)
+        .setLabel("Confirm")
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:remove-cancel:${item.id}:${userId}`)
+        .setLabel("Cancel")
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+  return {
+    content,
+    components,
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+export function buildMarketplaceRemoveSearchRows(
+  items: readonly AlphaMarketplaceItem[],
+  userId: string,
+) {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(`${marketplaceButtonPrefix}:remove-select:${userId}`)
+    .setPlaceholder("Choose the item to archive")
+    .setMinValues(1)
+    .setMaxValues(1)
+    .addOptions(
+      items.slice(0, 25).map((item) =>
+        new StringSelectMenuOptionBuilder()
+          .setLabel(`#${item.id} ${formatMarketplaceOptionLabel(item)}`.slice(0, 100))
+          .setValue(String(item.id))
+          .setDescription(`${item.price.toLocaleString()} Alpha$ • ${item.status}`.slice(0, 100)),
+      ),
+    );
+  return [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)];
+}
+
+export function buildMarketplaceHistoryContent(
+  entries: readonly MarketplaceHistoryEntry[],
+  page: number,
+  totalPages: number,
+  filteredItem?: Pick<AlphaMarketplaceItem, "id" | "name">,
+) {
+  const heading = filteredItem
+    ? `**Marketplace History — ${escapeMarkdown(filteredItem.name)} (#${filteredItem.id})**`
+    : "**Marketplace History — All Items**";
+  if (entries.length === 0) {
+    return `${heading}\n\nNo marketplace activity was found.`;
+  }
+  const lines = entries.map((entry) => {
+    const timestamp = `<t:${Math.floor(entry.occurredAt.getTime() / 1000)}:f>`;
+    const who = `<@${entry.actorId}>`;
+    const name = `**${escapeMarkdown(entry.itemName)} (#${entry.itemId})**`;
+    if (entry.eventType === "purchase") {
+      return `🛒 Purchase • ${name}\nQuantity: ${entry.quantity} • Paid: ${entry.alphaPaid?.toLocaleString() ?? 0} Alpha$\nBy ${who} • ${timestamp}`;
+    }
+    if (entry.eventType === "removed") {
+      return `🗃️ Removed • ${name}\nBy ${who} • ${timestamp}`;
+    }
+    return `➕ Added • ${name}\nBy ${who} • ${timestamp}`;
+  });
+  return `${heading}\n\n${lines.join("\n\n")}\n\nPage ${page} of ${totalPages}`;
+}
+
+export function buildMarketplaceHistoryPageRows(
+  page: number,
+  totalPages: number,
+  filterItemId?: number,
+) {
+  if (totalPages <= 1) return [];
+  const filter = filterItemId === undefined ? "all" : String(filterItemId);
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:history:${page - 1}:${filter}`)
+        .setLabel("Previous")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page <= 1),
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:history:${page}:${filter}`)
+        .setLabel(`${page}/${totalPages}`)
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(true),
+      new ButtonBuilder()
+        .setCustomId(`${marketplaceButtonPrefix}:history:${page + 1}:${filter}`)
+        .setLabel("Next")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page >= totalPages),
     ),
   ];
 }

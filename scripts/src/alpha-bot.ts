@@ -79,10 +79,12 @@ import {
   registerRaidsLeaderboardCommand,
 } from "./raids-leaderboard";
 import {
+  handleMarketplaceAutocomplete,
   handleMarketplaceItemSelect,
   handleMarketplaceButton,
   handleMarketplaceCommand,
   handleMarketplaceModal,
+  handleMarketplaceRemoveSelect,
   marketplaceButtonPrefix,
   routeMarketplaceItemsSelect,
   registerMarketplaceCommand,
@@ -779,6 +781,13 @@ async function main() {
       return;
     }
 
+    if (interaction.isAutocomplete() && interaction.commandName === "marketplace") {
+      dispatchInteraction(interaction, () =>
+        handleMarketplaceAutocomplete(interaction, guildId),
+      );
+      return;
+    }
+
     if (interaction.isChatInputCommand() && interaction.commandName === "mints") {
       dispatchInteraction(interaction, () =>
         handleMintsEditCommand(interaction, guildId),
@@ -804,6 +813,16 @@ async function main() {
         }
       });
     })) {
+      return;
+    }
+
+    if (
+      interaction.isStringSelectMenu() &&
+      interaction.customId.startsWith(`${marketplaceButtonPrefix}:remove-select:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleMarketplaceRemoveSelect(interaction, guildId),
+      );
       return;
     }
 

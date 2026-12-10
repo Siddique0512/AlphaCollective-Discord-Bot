@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { pool } from "@workspace/db";
 import * as dbSchema from "@workspace/db/schema";
 import {
+  archiveMarketplaceItem,
   activateMarketplaceItem,
   confirmMarketplaceCheckout,
   createMarketplaceCheckout,
@@ -15,6 +16,7 @@ import {
   expireSoldOutMarketplaceItems,
   getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
+  getMarketplaceHistory,
   getMarketplaceSettings,
   getMarketplacePurchaseWallet,
   listMarketplaceItemBuyers,
@@ -24,6 +26,7 @@ import {
   marketplaceSoldOutRetentionMs,
   setMarketplaceRoleStatus,
   saveMarketplaceSettings,
+  searchMarketplaceItems,
 } from "./marketplace-service";
 
 after(() => pool.end());
@@ -72,9 +75,18 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       "public.",
       `"${schema}".`,
     ));
+    const historyMigration = await readFile(
+      new URL("../../docs/sql/alpha-marketplace-history.sql", import.meta.url),
+      "utf8",
+    );
+    await control.query(historyMigration.replaceAll(
+      "public.",
+      `"${schema}".`,
+    ));
 
     const tables = [
       "alpha_marketplace_settings",
+      "alpha_marketplace_item_removals",
       "alpha_marketplace_purchases",
       "alpha_marketplace_checkouts",
       "alpha_marketplace_items",
@@ -538,6 +550,102 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
           databases[0]!,
         )).length,
         0,
+      );
+    });
+
+    await t.test("archiving removes an item from availability, blocks pending checkouts without charging, and keeps history searchable", async () => {
+      await reset();
+      await seedBalance("archive-buyer", 100);
+      const item = await addItem({
+        name: "Archived Search Item",
+        quantity: 4,
+        maxPerMember: 4,
+      });
+
+      const completedCheckout = await createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId: item.id,
+        userId: "archive-buyer",
+        quantity: 1,
+        database: databases[0]!,
+      });
+      const purchase = await confirm(completedCheckout.id, "archive-buyer");
+      assert.equal(purchase.purchase.totalPrice, 10);
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+
+      const pendingCheckout = await createMarketplaceCheckout({
+        guildId: "isolated-market",
+        itemId: item.id,
+        userId: "archive-buyer",
+        quantity: 1,
+        database: databases[0]!,
+      });
+      const removedAt = new Date("2026-12-11T12:30:00Z");
+      const archived = await archiveMarketplaceItem(
+        "isolated-market",
+        item.id,
+        "marketplace-staff",
+        databases[0]!,
+        removedAt,
+      );
+      assert.equal(archived.archived, true);
+      assert.equal(archived.item.status, "disabled");
+      const removalRecord = (await rows("alpha_marketplace_item_removals"))[0];
+      assert.equal(removalRecord?.removed_by, "marketplace-staff");
+      assert.equal(new Date(removalRecord?.removed_at as Date).getTime(), removedAt.getTime());
+
+      await assert.rejects(
+        confirm(pendingCheckout.id, "archive-buyer"),
+        /item is no longer available/i,
+      );
+      assert.equal((await rows("alpha_balances"))[0]?.balance, 90);
+      assert.equal((await rows("alpha_marketplace_purchases")).length, 1);
+
+      const repeatedArchive = await archiveMarketplaceItem(
+        "isolated-market",
+        item.id,
+        "other-staff",
+        databases[0]!,
+        new Date(removedAt.getTime() + 60_000),
+      );
+      assert.equal(repeatedArchive.archived, false);
+      assert.equal((await rows("alpha_marketplace_item_removals")).length, 1);
+
+      const archivedSearch = await searchMarketplaceItems(
+        "isolated-market",
+        "Archived Search",
+        { includeArchived: true, database: databases[0]! },
+      );
+      assert.deepEqual(archivedSearch.map((candidate) => candidate.id), [item.id]);
+      assert.equal(
+        (await searchMarketplaceItems("isolated-market", "Archived Search", {
+          includeArchived: false,
+          database: databases[0]!,
+        })).length,
+        0,
+      );
+
+      const history = await getMarketplaceHistory("isolated-market", {
+        itemId: item.id,
+        pageSize: 10,
+        database: databases[0]!,
+      });
+      assert.equal(history.total, 3);
+      assert.deepEqual(
+        history.entries.map((entry) => entry.eventType).sort(),
+        ["added", "purchase", "removed"],
+      );
+      assert.equal(
+        history.entries.find((entry) => entry.eventType === "purchase")?.alphaPaid,
+        10,
+      );
+      assert.equal(
+        history.entries.find((entry) => entry.eventType === "added")?.actorId,
+        "staff",
+      );
+      assert.equal(
+        history.entries.find((entry) => entry.eventType === "removed")?.actorId,
+        "marketplace-staff",
       );
     });
   } finally {

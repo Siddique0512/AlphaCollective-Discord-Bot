@@ -88,5 +88,33 @@ export function marketplaceCommand() {
             )
         ),
     )
+    .addSubcommandGroup((group) =>
+      group
+        .setName("remove")
+        .setDescription("Archive Marketplace content.")
+        .addSubcommand((subcommand) =>
+          subcommand
+            .setName("item")
+            .setDescription("Search for and archive an item.")
+            .addStringOption((option) =>
+              option
+                .setName("item")
+                .setDescription("Search by item name or ID")
+                .setAutocomplete(true)
+                .setRequired(true),
+            ),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName("history")
+        .setDescription("View recent Marketplace additions, purchases, and removals.")
+        .addStringOption((option) =>
+          option
+            .setName("item")
+            .setDescription("Optionally filter by item name or ID")
+            .setAutocomplete(true),
+        ),
+    )
     .toJSON();
 }
