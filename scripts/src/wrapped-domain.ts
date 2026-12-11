@@ -94,11 +94,11 @@ export interface WrappedReport {
   timezone: string;
   members: WrappedMember[];
   totals: {
-    messages: number;
-    activeMembers: number;
+    messages: number | null;
+    activeMembers: number | null;
     eventProofs: number | null;
     approvedEventProofs: number | null;
-    winsShared: number;
+    winsShared: number | null;
     earnedAlpha: number | null;
     auctionWins: number | null;
     collabSubmissions: number | null;
@@ -415,6 +415,7 @@ export function aggregateWrapped(input: WrappedDataInput): WrappedReport {
     [...component.values()].some((value) => value > 0),
   );
   const mvpSourceStates = [
+    stateFor(sourceAudit, "membership-roster"),
     sourceAvailable("discord-message-history") ? stateFor(sourceAudit, "discord-message-history") : undefined,
     sourceAvailable("raid-records") ? stateFor(sourceAudit, "raid-records") : undefined,
     sourceAvailable("earned-alpha") ? stateFor(sourceAudit, "earned-alpha") : undefined,
@@ -475,6 +476,8 @@ export function aggregateWrapped(input: WrappedDataInput): WrappedReport {
       ? input.totals[key] ?? 0
       : null;
 
+  const historyState = stateFor(sourceAudit, "discord-message-history");
+  const winsState = stateFor(sourceAudit, "wins-history");
   return {
     year: wrappedYear,
     asOfDate,
@@ -483,11 +486,14 @@ export function aggregateWrapped(input: WrappedDataInput): WrappedReport {
     timezone,
     members,
     totals: {
-      messages: messages.length,
-      activeMembers: new Set(messages.map((message) => message.userId)).size,
+      messages: historyState === "unavailable" ? null : messages.length,
+      activeMembers: historyState === "unavailable" ? null : new Set(messages.map((message) => message.userId)).size,
       eventProofs: knownTotal("eventProofs"),
       approvedEventProofs: knownTotal("approvedEventProofs"),
-      winsShared: messages.filter((message) => message.channelId === "1510671295401033738").length,
+      winsShared:
+        winsState === "unavailable"
+          ? null
+          : messages.filter((message) => message.channelId === "1510671295401033738").length,
       earnedAlpha: knownTotal("earnedAlpha"),
       auctionWins: knownTotal("auctionWins"),
       collabSubmissions: knownTotal("collabSubmissions"),

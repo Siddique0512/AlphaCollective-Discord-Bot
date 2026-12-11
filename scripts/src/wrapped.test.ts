@@ -217,7 +217,9 @@ test("unavailable stored data is distinct from a verified zero", () => {
   const unavailable = aggregateWrapped(input({
     totals: {},
     sources: completeSources.map((source) =>
-      source.key === "raid-records"
+      source.key === "raid-records" ||
+      source.key === "discord-message-history" ||
+      source.key === "wins-history"
         ? { ...source, state: "unavailable", confidence: "unavailable" }
         : source,
     ),
@@ -225,6 +227,9 @@ test("unavailable stored data is distinct from a verified zero", () => {
   const zero = aggregateWrapped(input({ totals: { eventProofs: 0, approvedEventProofs: 0 } }));
 
   assert.equal(unavailable.totals.eventProofs, null);
+  assert.equal(unavailable.totals.messages, null);
+  assert.equal(unavailable.totals.activeMembers, null);
+  assert.equal(unavailable.totals.winsShared, null);
   assert.equal(zero.totals.eventProofs, 0);
 });
 
@@ -232,6 +237,18 @@ test("all-year membership is unavailable until the final calendar day", () => {
   const report = aggregateWrapped(input({ asOfDate: "2026-12-11" }));
   assert.equal(report.rankings.allYearMembers.length, 0);
   assert.equal(report.sourceAudit.find((source) => source.key === "all-year-members")?.state, "unavailable");
+});
+
+test("all-year members require observed activity in every one of the 12 months", () => {
+  const messages = Array.from({ length: 12 }, (_, month) =>
+    message(
+      `month-${month + 1}`,
+      "1001",
+      new Date(Date.UTC(2026, month, 15, 12)).toISOString(),
+    ),
+  );
+  const report = aggregateWrapped(input({ messages }));
+  assert.deepEqual(report.rankings.allYearMembers.map((entry) => entry.member.id), ["1001"]);
 });
 
 test("MVP score is empty when all observed components contain no activity", () => {
@@ -261,10 +278,10 @@ test("stored metrics use a read-only snapshot and parameterized, source-specific
           return { rows: [{ user_id: "1001", submissions: "2" }] };
         }
         if (sql.includes("alpha_tessera_daily_mint_posts")) {
-          return { rows: [{ posts: "4" }] };
+          return { rows: [{ message_id: "mint-1" }, { message_id: "mint-2" }, { message_id: "shared" }, { message_id: "shared" }] };
         }
         if (sql.includes("alpha_tessera_mints")) {
-          return { rows: [{ posts: "2" }] };
+          return { rows: [{ message_id: "shared" }, { message_id: "project-1" }] };
         }
         return { rows: [] };
       },
@@ -289,7 +306,7 @@ test("stored metrics use a read-only snapshot and parameterized, source-specific
   assert.equal(result.totals.earnedAlpha, 8);
   assert.equal(result.totals.auctionWins, 1);
   assert.equal(result.totals.collabSubmissions, 2);
-  assert.equal(result.totals.launchPosts, 6);
+  assert.equal(result.totals.launchPosts, 4);
   assert.equal(result.metrics["1001"]?.earnedAlpha, 8);
 });
 

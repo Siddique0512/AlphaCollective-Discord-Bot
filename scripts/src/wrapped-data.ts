@@ -163,7 +163,7 @@ export async function loadWrappedStoredMetrics(
       `SELECT user_id,
               COUNT(*)::text AS proofs,
               COUNT(*) FILTER (WHERE status IN ('approved','reward_paid'))::text AS approved_proofs,
-              COUNT(DISTINCT (submitted_at AT TIME ZONE $3)::date)::text AS active_days
+              COUNT(DISTINCT (submitted_at AT TIME ZONE $3::text)::date)::text AS active_days
          FROM public.alpha_raid_submissions
         WHERE guild_id=$1 AND submitted_at >= $2 AND submitted_at < $4
         GROUP BY user_id`,
@@ -278,8 +278,8 @@ export async function loadWrappedStoredMetrics(
         "Auction participation and wins",
         auctions,
         "public.alpha_auction_bids joined to public.alpha_auctions",
-        "Bid creation dates count participation; settled wins use bid.settled_at.",
-        "Cancelled/refunded bids are participation only when created in range; cancelled auctions are not wins.",
+        "Each stored user-auction bid row counts one participation record by its creation date; settled wins use bid.settled_at.",
+        "A raised bid does not create another participation row. Cancelled auctions are not wins.",
       ),
     );
     if (auctions.ok) {
@@ -333,12 +333,14 @@ export async function loadWrappedStoredMetrics(
     const dailyPosts = await querySource(
       client,
       "wrapped_launch_daily",
-      `SELECT COALESCE(SUM(
-                CASE WHEN jsonb_typeof(destination_message_ids)='array'
-                     THEN jsonb_array_length(destination_message_ids) ELSE 0 END
-              ),0)::text AS posts
-         FROM public.alpha_tessera_daily_mint_posts
-        WHERE guild_id=$1 AND launch_date >= $2::date AND launch_date <= $3::date`,
+      `SELECT destination.message_id
+         FROM public.alpha_tessera_daily_mint_posts AS post
+         CROSS JOIN LATERAL jsonb_array_elements_text(
+           CASE WHEN jsonb_typeof(post.destination_message_ids)='array'
+                THEN post.destination_message_ids ELSE '[]'::jsonb END
+         ) AS destination(message_id)
+        WHERE post.guild_id=$1 AND post.launch_date >= $2::date AND post.launch_date <= $3::date
+          AND destination.message_id <> '' AND destination.message_id <> 'null'`,
       [
         guildId,
         start.toISOString().slice(0, 10),
@@ -348,7 +350,7 @@ export async function loadWrappedStoredMetrics(
     const projectPosts = await querySource(
       client,
       "wrapped_launch_projects",
-      `SELECT COUNT(DISTINCT announcement_message_id)::text AS posts
+      `SELECT DISTINCT announcement_message_id AS message_id
          FROM public.alpha_tessera_mints
         WHERE guild_id=$1 AND announcement_message_id IS NOT NULL
           AND launch_date >= $2::date AND launch_date < $3::date`,
@@ -361,8 +363,12 @@ export async function loadWrappedStoredMetrics(
           ? "partial"
           : "unavailable";
     if (launchState !== "unavailable") {
-      totals.launchPosts =
-        numeric(dailyPosts.rows[0]?.posts) + numeric(projectPosts.rows[0]?.posts);
+      const messageIds = new Set(
+        [...dailyPosts.rows, ...projectPosts.rows]
+          .map((row) => row.message_id)
+          .filter((value): value is string => typeof value === "string" && value.length > 0),
+      );
+      totals.launchPosts = messageIds.size;
     }
     addAudit(audit, {
       key: "launch-posts",
@@ -625,7 +631,10 @@ export async function collectDiscordHistory(
     ["alpha-chat-history", wrappedChatChannels.alpha],
     ["wins-history", wrappedChatChannels.wins],
   ] as const) {
-    const state = channelCoverage.get(channel.id) ?? "unavailable";
+    const channelExists = channels.some((candidate) => candidate.id === channel.id);
+    const state =
+      channelCoverage.get(channel.id) ??
+      (pageBudgetReached && channelExists ? "partial" : "unavailable");
     audit.push({
       key,
       label: `${channel.label} message history`,
@@ -645,7 +654,11 @@ export async function collectDiscordHistory(
       ...(state === "unavailable"
         ? { note: "Check that this channel exists and the bot has View Channel and Read Message History." }
         : state === "partial"
-          ? { note: "The history page limit was reached; observed results are partial." }
+          ? {
+            note: pageBudgetReached
+                ? "The overall history cap prevented a complete read."
+                : "The per-channel history page limit was reached; observed results are partial.",
+            }
           : {}),
     });
   }
@@ -661,7 +674,7 @@ export async function collectDiscordHistory(
     label: "Rising Stars",
     state: risingState,
     source: "Current Discord membership join dates and retrieved message history",
-    coverage: "Ranks current 2026 joiners by observed messages per active calendar day.",
+    coverage: "Ranks current 2026 joiners by observed messages per elapsed day since joining.",
     exclusions: "Former members cannot be ranked unless Discord or stored records retain their join date.",
     confidence: risingState === "complete" ? "medium" : risingState === "partial" ? "low" : "unavailable",
   });
@@ -715,14 +728,9 @@ export async function collectWrappedData(
       (error) => unavailableStoredMetrics(error),
     ),
   ]);
-  const knownHumanIds = new Set(discord.members.filter((member) => !member.bot).map((member) => member.id));
-  const dataMetrics = { ...stored.metrics };
-  for (const userId of Object.keys(dataMetrics)) {
-    if (knownHumanIds.has(userId)) continue;
-    // Source records here are produced by member interactions or verified proofs.
-    // When the current roster/Discord history cannot resolve a profile, keep the
-    // attributed record under its immutable Discord ID without inventing a name.
-  }
+  // Database records stay attributed to immutable Discord IDs. The aggregator
+  // resolves current profiles and labels former/unavailable profiles as unknown.
+  const dataMetrics = stored.metrics;
   const sources = [
     ...discord.audit,
     ...stored.audit,

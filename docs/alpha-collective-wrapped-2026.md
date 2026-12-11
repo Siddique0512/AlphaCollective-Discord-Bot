@@ -46,7 +46,7 @@ coverage, exclusions, and confidence for each metric.
 | Wins Wall / Wins Shared | Human messages in Alpha Wins, channel `1510671295401033738`. | This counts messages in that channel, not a semantic interpretation of each post as a unique win. |
 | Event Warriors / Event proofs | `public.alpha_raid_submissions`, grouped by submitter. All statuses count as proof submissions; `approved` and `reward_paid` are separately shown as approved completions. Active event days use the configured timezone. | Does not infer proofs from chat messages. |
 | Alpha$ earned | Sum of positive recorded chat reward credits in `alpha_chat_reward_messages.reward` and raid reward credits in `alpha_raid_rewards.amount`. | Not current balance, manual adjustment, refund, transfer, or auction reservation. These are actual reward credits recorded by the bot. |
-| Auction participation and wins | `alpha_auction_bids` joined to `alpha_auctions`; participation uses bid creation time and wins use settled `won` records. | Only stored bid and auction records are counted. |
+| Auction participation and wins | `alpha_auction_bids` joined to `alpha_auctions`; each unique user-auction bid row is one participation, and wins use settled `won` records. | A raised bid does not create another participation row. Only stored bid and auction records are counted. |
 | Collab contributions | `alpha_collab_submissions` grouped by original `submitter_user_id` and creation time. | Status changes are not counted as new submissions. |
 | Tracked launch posts | Recorded destination message IDs in `alpha_tessera_daily_mint_posts` plus project announcement IDs in `alpha_tessera_mints`. | These are verified Tessera announcement records, not every AlphaCollective post or social-media drop. |
 | GM Champions | Retrieved message content beginning with exactly `GM` or `Good morning`, case-insensitive. | This is a narrow, transparent text rule; other greetings are not classified as GM. |
@@ -70,6 +70,10 @@ The collector reads only channels where the bot has both **View Channel** and
 **Read Message History**. The bot also needs the Guild Members intent for the
 current roster and the Message Content intent to classify GM messages. Discord
 history retrieval respects the API's normal rate limits.
+
+The export does not read or include linked X handles, wallet addresses, wallet
+submissions, private account fields, or message bodies. Message text is held
+only in memory while deriving counts and the narrow GM classification.
 
 Discord history cannot restore deleted messages, inaccessible channels, or
 messages older than the platform retains. The configured channel IDs and

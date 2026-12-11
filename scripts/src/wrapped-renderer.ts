@@ -154,7 +154,7 @@ function buildPages(report: WrappedReport): WrappedPage[] {
     {
       fileName: "08-rising-stars.png",
       title: "Rising Stars",
-      subtitle: "2026 joiners ranked by observed messages per active day.",
+      subtitle: "Current 2026 joiners ranked by observed messages per elapsed day.",
       sourceKey: "rising-stars",
       rows: report.rankings.risingStars.map((entry) => ({
         member: entry.member,
@@ -208,7 +208,7 @@ function buildPages(report: WrappedReport): WrappedPage[] {
     pages.push({
       fileName: nextFileName("raid-activity"),
       title: "Raid Activity",
-      subtitle: "Verified raid rewards and proof participation from stored records.",
+      subtitle: "Proof submissions and approved completions from stored raid records.",
       sourceKey: "raid-records",
       rows: report.rankings.eventWarriors.map((entry) => ({
         member: entry.member,
@@ -235,16 +235,24 @@ function buildPages(report: WrappedReport): WrappedPage[] {
   const auctionSource = auditFor(report, "auction-records");
   if (auctionSource.state !== "unavailable") {
     pages.push({
-      fileName: nextFileName("auction-activity"),
-      title: "Auction Activity",
-      subtitle: "Top participants and settled winners from stored bid records.",
+      fileName: nextFileName("auction-participation"),
+      title: "Auction Participants",
+      subtitle: "Top 10 by stored auction entries, with settled wins shown.",
       sourceKey: "auction-records",
       rows: report.rankings.auctions.map((entry) => ({
         member: entry.member,
-        value: `${integer(entry.value)} bids`,
+        value: `${integer(entry.value)} entries`,
         detail: `${integer(report.rankings.auctionWinners.find((winner) => winner.member.id === entry.member.id)?.value ?? 0)} wins`,
       })),
       emptyReason: "No auction bids or settled wins were found for this period.",
+    });
+    pages.push({
+      fileName: nextFileName("auction-winners"),
+      title: "Auction Winners",
+      subtitle: "Top 10 by settled auction wins.",
+      sourceKey: "auction-records",
+      rows: rankingRows(report.rankings.auctionWinners),
+      emptyReason: "No settled auction wins were found for this period.",
     });
   }
   const collabSource = auditFor(report, "collab-records");
@@ -516,9 +524,15 @@ async function avatarData(member: WrappedMember): Promise<string | undefined> {
     return undefined;
   }
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(4_000) });
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(4_000),
+      redirect: "error",
+    });
     if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) return undefined;
+    const declaredLength = Number(response.headers.get("content-length") ?? 0);
+    if (declaredLength > 2_000_000) return undefined;
     const source = Buffer.from(await response.arrayBuffer());
+    if (source.byteLength > 2_000_000) return undefined;
     const png = await sharp(source).resize(96, 96, { fit: "cover" }).png().toBuffer();
     return `data:image/png;base64,${png.toString("base64")}`;
   } catch {
@@ -535,9 +549,17 @@ export async function renderWrappedImagePack(report: WrappedReport) {
       if (row.secondaryMember) avatarMembers.set(row.secondaryMember.id, row.secondaryMember);
     }
   }
-  const avatarEntries = await Promise.all(
-    [...avatarMembers].map(async ([id, member]) => [id, await avatarData(member)] as const),
-  );
+  const avatarEntries: Array<readonly [string, string | undefined]> = [];
+  const avatarList = [...avatarMembers];
+  for (let offset = 0; offset < avatarList.length; offset += 8) {
+    avatarEntries.push(
+      ...(await Promise.all(
+        avatarList
+          .slice(offset, offset + 8)
+          .map(async ([id, member]) => [id, await avatarData(member)] as const),
+      )),
+    );
+  }
   const avatars = new Map(
     avatarEntries.filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
   );
