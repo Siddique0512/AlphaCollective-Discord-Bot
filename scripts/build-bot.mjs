@@ -11,7 +11,7 @@ await build({
   bundle: true,
   format: "esm",
   sourcemap: "linked",
-  external: ["discord.js", "pino", "pg-native"],
+  external: ["discord.js", "pino", "pg-native", "sharp"],
   banner: {
     js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
   },

@@ -123,6 +123,10 @@ import {
 import { handleWalletsCommand, registerWalletsCommand } from "./wallets-command";
 import { PostgresWalletsStore } from "./wallets-store";
 import {
+  handleWrappedCommand,
+  registerWrappedCommand,
+} from "./wrapped-command";
+import {
   handleLinkedAccountsButton,
   handleLinkedAccountsModal,
   linkedAccountsEditButtonId,
@@ -571,6 +575,16 @@ async function main() {
           guildId,
           new PostgresWalletsStore(pool),
         ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "wrapped"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleWrappedCommand(interaction, client, guildId, pool, logger),
       );
       return;
     }
@@ -1106,6 +1120,15 @@ async function main() {
     logger.error(
       { guildId },
       "Could not register /wallets; existing command definitions were preserved.",
+    );
+  }
+  try {
+    await registerWrappedCommand(token, clientId, guildId);
+    logger.info({ guildId }, "Registered the admin-only /wrapped command.");
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Could not register /wrapped; existing command definitions were preserved.",
     );
   }
   try {
