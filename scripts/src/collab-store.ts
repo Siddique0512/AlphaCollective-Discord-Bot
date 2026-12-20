@@ -222,6 +222,21 @@ export class PostgresCollabStore implements CollabStore {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      const project = await client.query(
+        `SELECT project_identity
+         FROM alpha_collab_submissions
+         WHERE id = $1 AND guild_id = $2 AND submitter_user_id = $3
+         LIMIT 1`,
+        [id, guildId, userId],
+      );
+      if (!project.rows[0]) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+        [guildId, String(project.rows[0].project_identity)],
+      );
       const updated = await client.query(
         `UPDATE alpha_collab_submissions
          SET status = $4, updated_at = now()

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   checkIfCmReachedOutCommand,
   collabCommands,
+  collabTargetSetupCommand,
   collabStatusCommand,
   deleteCollabsInformationCommand,
   submitCollabCommand,
@@ -15,6 +16,7 @@ test("Collab commands register the required names and inputs", () => {
     "collabstatus",
     "checkifcmreachedout",
     "deletecollabsinformation",
+    "collab",
   ]);
   assert.deepEqual(
     submitCollabCommand().options?.map((option) => [option.name, option.required]),
@@ -32,4 +34,15 @@ test("Collab commands register the required names and inputs", () => {
     [["project", true]],
   );
   assert.deepEqual(deleteCollabsInformationCommand().options, []);
+  assert.deepEqual(
+    collabTargetSetupCommand().options?.map((option) => option.name),
+    ["target"],
+  );
+  const targetGroup = collabTargetSetupCommand().options?.[0];
+  assert.deepEqual(
+    targetGroup && "options" in targetGroup
+      ? targetGroup.options?.map((option) => option.name)
+      : [],
+    ["setup"],
+  );
 });

@@ -28,7 +28,7 @@ import {
   shouldWarnAboutExistingCollabSubmitters,
   type CollabStatus,
 } from "./collab-domain";
-import type { CollabStore } from "./collab-store";
+import type { CollabStore, CollabSubmission } from "./collab-store";
 
 export const collabButtonPrefix = "alpha-collab";
 export const collabManagerRoleId = "1510022601261711440";
@@ -202,6 +202,7 @@ export async function handleSubmitCollabCommand(
   store: CollabStore,
   logger: Logger,
   configuredChannelId = process.env[collabSubmissionChannelEnv],
+  onSubmissionSaved?: (submission: CollabSubmission) => Promise<void>,
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (!hasCollabInteractionAccess(interaction)) {
@@ -258,6 +259,16 @@ export async function handleSubmitCollabCommand(
     });
   } catch {
     throw new Error("Collab submission storage failed.");
+  }
+  if (onSubmissionSaved) {
+    try {
+      await onSubmissionSaved(result.submission);
+    } catch {
+      logger.warn(
+        { guildId, submissionId: result.submission.id },
+        "The Collab target embed could not be refreshed after a submission.",
+      );
+    }
   }
 
   if (result.duplicate && result.submission.messageId) {
@@ -496,6 +507,10 @@ export async function handleCollabStatusSelect(
   interaction: StringSelectMenuInteraction,
   guildId: string,
   store: CollabStore,
+  onStatusUpdated?: (
+    submission: CollabSubmission,
+    status: CollabStatus,
+  ) => Promise<void>,
 ) {
   if (!validGuild(interaction, guildId)) {
     await interaction.reply({
@@ -538,6 +553,18 @@ export async function handleCollabStatusSelect(
   if (!updated) {
     await interaction.editReply("This Collab submission is no longer available.");
     return;
+  }
+  if (onStatusUpdated) {
+    try {
+      await onStatusUpdated(submission, selectedStatus as CollabStatus);
+    } catch {
+      await interaction.editReply({
+        content:
+          "Your Collab status was updated, but the target embed could not refresh. The owner can retry with Update Targets.",
+        components: [],
+      });
+      return;
+    }
   }
   await interaction.editReply({
     content: "Your Collab status was updated privately.",

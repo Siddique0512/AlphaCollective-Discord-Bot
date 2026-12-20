@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from "discord.js";
+import { ChannelType, SlashCommandBuilder } from "discord.js";
 
 export function submitCollabCommand() {
   return new SlashCommandBuilder()
@@ -50,11 +50,36 @@ export function deleteCollabsInformationCommand() {
     .toJSON();
 }
 
+export function collabTargetSetupCommand() {
+  return new SlashCommandBuilder()
+    .setName("collab")
+    .setDescription("Manage AlphaCollective collaboration targets.")
+    .addSubcommandGroup((group) =>
+      group
+        .setName("target")
+        .setDescription("Manage the Collab target list.")
+        .addSubcommand((subcommand) =>
+          subcommand
+            .setName("setup")
+            .setDescription("Create or move the persistent target embed.")
+            .addChannelOption((option) =>
+              option
+                .setName("channel")
+                .setDescription("Channel where the target embed should appear.")
+                .addChannelTypes(ChannelType.GuildText)
+                .setRequired(true),
+            ),
+        ),
+    )
+    .toJSON();
+}
+
 export function collabCommands() {
   return [
     submitCollabCommand(),
     collabStatusCommand(),
     checkIfCmReachedOutCommand(),
     deleteCollabsInformationCommand(),
+    collabTargetSetupCommand(),
   ];
 }

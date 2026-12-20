@@ -5,6 +5,7 @@ import {
   collabManagerRoleId,
   handleCheckIfCmReachedOutCommand,
   handleCollabStatusCommand,
+  handleCollabStatusSelect,
   handleSubmitCollabCommand,
 } from "./collab-discord";
 import type { CollabStore } from "./collab-store";
@@ -190,4 +191,47 @@ test("submitcollab denies members without manager or moderation access before si
     lastContent(denied.calls) ?? "",
     /Only Collab Managers or members with moderation permissions/,
   );
+});
+
+test("completed Collab status invokes the target-embed synchronization callback", async () => {
+  const calls: string[] = [];
+  const submission = {
+    id: 7,
+    guildId: "test-guild",
+    submitterUserId: "123456789012345678",
+    submitterUsername: "Test CM",
+    projectIdentity: "quackiezzz",
+    projectUrl: "https://x.com/quackiezzz",
+    status: "pending",
+    messageChannelId: null,
+    messageId: null,
+    createdAt: new Date("2026-12-05T10:00:00Z"),
+    updatedAt: new Date("2026-12-05T10:00:00Z"),
+  };
+  const interaction = {
+    guildId: "test-guild",
+    user: { id: submission.submitterUserId },
+    customId: "alpha-collab:status-select:7",
+    values: ["completed"],
+    async reply(payload: unknown) { calls.push(`reply:${JSON.stringify(payload)}`); },
+    async deferUpdate() { calls.push("deferUpdate"); },
+    async editReply(payload: unknown) { calls.push(`edit:${JSON.stringify(payload)}`); },
+  };
+  const store = {
+    async getById() { return submission; },
+    async updateStatus(_id: number, _guildId: string, _userId: string, status: string) {
+      assert.equal(status, "completed");
+      return true;
+    },
+  } as unknown as CollabStore;
+  await handleCollabStatusSelect(
+    interaction as never,
+    "test-guild",
+    store,
+    async (updated, status) => {
+      calls.push(`target-sync:${updated.projectIdentity}:${status}`);
+    },
+  );
+  assert.ok(calls.includes("target-sync:quackiezzz:completed"));
+  assert.match(calls.at(-1) ?? "", /Collab status was updated privately/);
 });

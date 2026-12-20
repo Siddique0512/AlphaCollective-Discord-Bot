@@ -28,4 +28,5 @@ export * from "./alpha-tessera-daily-mints";
 export * from "./alpha-marketplace";
 export * from "./alpha-collect-wallets";
 export * from "./alpha-collabs";
+export * from "./alpha-collab-targets";
 export * from "./alpha-linked-accounts";

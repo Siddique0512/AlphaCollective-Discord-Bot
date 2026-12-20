@@ -115,6 +115,16 @@ import {
   handleSubmitCollabCommand,
   registerCollabCommands,
 } from "./collab-discord";
+import {
+  collabTargetPrefix,
+  handleCollabTargetButton,
+  handleCollabTargetModal,
+  handleCollabTargetSetupCommand,
+  reconcileCollabTargetEmbed,
+  refreshCollabTargetEmbedAfterStatus,
+  syncCollabTargetEmbed,
+} from "./collab-targets-discord";
+import { PostgresCollabTargetStore } from "./collab-targets-store";
 import { PostgresCollabStore } from "./collab-store";
 import {
   collabSubmissionChannelEnv,
@@ -606,6 +616,23 @@ async function main() {
 
     if (
       interaction.isChatInputCommand() &&
+      interaction.commandName === "collab" &&
+      interaction.options.getSubcommandGroup(false) === "target" &&
+      interaction.options.getSubcommand(false) === "setup"
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollabTargetSetupCommand(
+          interaction,
+          client,
+          guildId,
+          new PostgresCollabTargetStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
       interaction.commandName === "submitcollab"
     ) {
       dispatchInteraction(interaction, () =>
@@ -615,6 +642,14 @@ async function main() {
           guildId,
           new PostgresCollabStore(pool),
           logger,
+          undefined,
+          async () => {
+            await syncCollabTargetEmbed(
+              client,
+              new PostgresCollabTargetStore(pool),
+              guildId,
+            );
+          },
         ),
       );
       return;
@@ -681,6 +716,44 @@ async function main() {
           interaction,
           guildId,
           new PostgresCollabStore(pool),
+          async () => {
+            await refreshCollabTargetEmbedAfterStatus(
+              client,
+              new PostgresCollabTargetStore(pool),
+              guildId,
+              logger,
+            );
+          },
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith(`${collabTargetPrefix}:`)
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollabTargetButton(
+          interaction,
+          client,
+          guildId,
+          new PostgresCollabTargetStore(pool),
+        ),
+      );
+      return;
+    }
+
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId === `${collabTargetPrefix}:add-modal`
+    ) {
+      dispatchInteraction(interaction, () =>
+        handleCollabTargetModal(
+          interaction,
+          client,
+          guildId,
+          new PostgresCollabTargetStore(pool),
         ),
       );
       return;
@@ -1071,6 +1144,18 @@ async function main() {
   await ready;
   startupStage = "post-login workers and command registration";
   try {
+    await reconcileCollabTargetEmbed(
+      client,
+      new PostgresCollabTargetStore(pool),
+      guildId,
+    );
+  } catch (error) {
+    logger.error(
+      { err: error, guildId },
+      "Collab target reconciliation failed; existing bot features remain available.",
+    );
+  }
+  try {
     stopTesseraDailyMints = await startTesseraDailyMints(client, pool, guildId, logger);
   } catch {
     logger.error("Tessera daily mints could not initialize; existing bot features remain available.");
@@ -1092,7 +1177,7 @@ async function main() {
   }
   try {
     await registerCollabCommands(token, clientId, guildId);
-    logger.info({ guildId }, "Registered the four Collab submission commands.");
+    logger.info({ guildId }, "Registered the Collab workflow commands.");
   } catch (error) {
     logger.error(
       { err: error, guildId },
