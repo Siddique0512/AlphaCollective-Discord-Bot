@@ -27,8 +27,15 @@ submission records; the database foreign key removes associated status history.
 
 The owner-managed target embed uses `alpha_collab_targets` and
 `alpha_collab_target_settings`. Apply `docs/sql/alpha-collab-targets.sql` before
-using target controls. This additive migration also adds claim ownership and a
-status snapshot column; it does not alter Collab submissions or other bot data.
-Only Discord user ID `1541106547990470762` can add, edit, reassign, release, or
-remove targets. Members with Collab Manager role `1510022601261711440` can open
-the private Update Targets view and claim or unclaim their own target claims.
+using target controls. To remove legacy claim/edit-only columns from a database
+that already ran the original setup script, apply
+`docs/sql/alpha-collab-targets-remove-claims.sql`. It drops only
+`claimed_by_user_id`. The `status_snapshot` column is retained because it can be
+the only saved status for a target whose identity was changed by the removed
+Edit Target feature; current Collab submissions still take precedence. Target
+rows, links, contacts, statuses, message settings, Collab submissions, and
+status history remain unchanged.
+
+Only Discord user ID `1541106547990470762` can add or remove targets and see
+per-target Remove Target buttons. The owner or members with Collab Manager
+role `1510022601261711440` can open the private Update Targets view.

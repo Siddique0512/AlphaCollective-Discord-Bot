@@ -6,7 +6,6 @@ import {
   buildPrivateTargetLine,
   collabTargetIntroduction,
   parseCollabTargetEntries,
-  parseCollabTargetEdit,
 } from "./collab-targets-domain";
 import type { CollabTargetWithStatus } from "./collab-targets-store";
 
@@ -66,43 +65,6 @@ test("target parser rejects over-20 batches and malformed contact types", () => 
   );
 });
 
-test("target edit parser accepts X and DC contacts and rejects partial contact pairs", () => {
-  assert.deepEqual(
-    parseCollabTargetEdit("@newproject", "DC", "<@123456789012345678>"),
-    {
-      ok: true,
-      targets: [{
-        projectIdentity: "newproject",
-        projectUrl: "https://x.com/newproject",
-        contactType: "discord",
-        contactValue: "<@123456789012345678>",
-      }],
-    },
-  );
-  assert.deepEqual(
-    parseCollabTargetEdit("https://x.com/newproject", "X", "@agent"),
-    {
-      ok: true,
-      targets: [{
-        projectIdentity: "newproject",
-        projectUrl: "https://x.com/newproject",
-        contactType: "x",
-        contactValue: "@agent",
-      }],
-    },
-  );
-  assert.equal(parseCollabTargetEdit("@project", "X", "").ok, false);
-  assert.deepEqual(parseCollabTargetEdit("@project", "", ""), {
-    ok: true,
-    targets: [{
-      projectIdentity: "project",
-      projectUrl: "https://x.com/project",
-      contactType: null,
-      contactValue: null,
-    }],
-  });
-});
-
 test("target embed uses the exact introduction and reflects latest status and contact", () => {
   const target: CollabTargetWithStatus = {
     id: 1,
@@ -111,7 +73,6 @@ test("target embed uses the exact introduction and reflects latest status and co
     projectUrl: "https://x.com/alphaproject",
     contactType: "x",
     contactValue: "@manager",
-    claimedByUserId: "123456789012345678",
     statusSnapshot: null,
     createdByUserId: "owner",
     createdAt: new Date("2026-01-01T00:00:00Z"),
@@ -124,8 +85,8 @@ test("target embed uses the exact introduction and reflects latest status and co
   assert.match(embed.description ?? "", /\[https:\/\/x\.com\/alphaproject\]/);
   assert.match(embed.description ?? "", /Reached out/);
   assert.match(embed.description ?? "", /Contact: X @manager/);
-  assert.match(embed.description ?? "", /Claimed by <@123456789012345678>/);
-  assert.match(buildPrivateTargetLine(target), /Claimed by <@123456789012345678>/);
+  assert.doesNotMatch(embed.description ?? "", /Claimed by/);
+  assert.doesNotMatch(buildPrivateTargetLine(target), /Claimed by/);
 });
 
 test("unsubmitted targets show Go ATTACK without inventing contact or claimant data", () => {
@@ -136,7 +97,6 @@ test("unsubmitted targets show Go ATTACK without inventing contact or claimant d
     projectUrl: "https://x.com/newproject",
     contactType: null,
     contactValue: null,
-    claimedByUserId: null,
     statusSnapshot: null,
     createdByUserId: "owner",
     createdAt: new Date("2026-01-01T00:00:00Z"),
@@ -148,15 +108,14 @@ test("unsubmitted targets show Go ATTACK without inventing contact or claimant d
   assert.doesNotMatch(embed.description ?? "", /Contact:|Claimed by/);
 });
 
-test("test preview labels claimed and available targets and has an explicit empty state", () => {
-  const claimed: CollabTargetWithStatus = {
+test("test preview reflects saved target details and has an explicit empty state", () => {
+  const targetWithStatus: CollabTargetWithStatus = {
     id: 1,
     guildId: "guild",
     projectIdentity: "claimed",
     projectUrl: "https://x.com/claimed",
     contactType: "x",
     contactValue: "@agent",
-    claimedByUserId: "123456789012345678",
     statusSnapshot: null,
     createdByUserId: "owner",
     createdAt: new Date("2026-01-01T00:00:00Z"),
@@ -164,19 +123,19 @@ test("test preview labels claimed and available targets and has an explicit empt
     status: "reached_out",
   };
   const available: CollabTargetWithStatus = {
-    ...claimed,
+    ...targetWithStatus,
     id: 2,
     projectIdentity: "available",
     projectUrl: "https://x.com/available",
     contactType: null,
     contactValue: null,
-    claimedByUserId: null,
     status: null,
   };
-  const preview = buildCollabTargetTestPreviewEmbed([claimed, available]).toJSON();
+  const preview = buildCollabTargetTestPreviewEmbed([targetWithStatus, available]).toJSON();
   assert.match(preview.title ?? "", /Test Preview/);
-  assert.match(preview.description ?? "", /Reached out • Contact: X @agent • Claimed by <@123456789012345678>/);
-  assert.match(preview.description ?? "", /Go ATTACK • Available/);
+  assert.match(preview.description ?? "", /Reached out • Contact: X @agent/);
+  assert.match(preview.description ?? "", /Go ATTACK/);
+  assert.doesNotMatch(preview.description ?? "", /Claimed by|Available/);
   const empty = buildCollabTargetTestPreviewEmbed([]).toJSON();
   assert.match(empty.description ?? "", /No active targets\./);
 });

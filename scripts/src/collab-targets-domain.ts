@@ -20,8 +20,6 @@ export type ParsedCollabTarget = {
   contactValue: string | null;
 };
 
-export type ParsedCollabTargetEdit = ParsedCollabTarget;
-
 export type ParseCollabTargetResult =
   | { ok: true; targets: ParsedCollabTarget[] }
   | { ok: false; error: string };
@@ -42,54 +40,6 @@ function normalizeContact(input: string): {
   const handle = value.replace(/^@/, "");
   if (!/^[a-z0-9_]{1,15}$/i.test(handle)) return null;
   return { type, value: `@${handle}` };
-}
-
-export function parseCollabTargetEdit(
-  projectInput: string,
-  contactTypeInput: string,
-  contactValueInput: string,
-): ParseCollabTargetResult {
-  const project = normalizeXProject(projectInput);
-  if (!project) {
-    return { ok: false, error: "Enter a valid X profile link or handle." };
-  }
-  const contactType = contactTypeInput.trim();
-  const contactValue = contactValueInput.trim();
-  if (!contactType && !contactValue) {
-    return {
-      ok: true,
-      targets: [{
-        projectIdentity: project.identity,
-        projectUrl: project.url,
-        contactType: null,
-        contactValue: null,
-      }],
-    };
-  }
-  if (!contactType || !contactValue || !/^(?:dc|discord|x)$/i.test(contactType)) {
-    return {
-      ok: false,
-      error: "Use both a contact type (DC or X) and its handle, or leave both blank.",
-    };
-  }
-  const contact = normalizeContact(`${contactType}: ${contactValue}`);
-  if (!contact) {
-    return {
-      ok: false,
-      error: contactType.toLowerCase() === "x"
-        ? "Enter a valid X handle, such as @contact."
-        : "Enter a Discord mention or handle, such as <@123456789012345678>.",
-    };
-  }
-  return {
-    ok: true,
-    targets: [{
-      projectIdentity: project.identity,
-      projectUrl: project.url,
-      contactType: contact.type,
-      contactValue: contact.value,
-    }],
-  };
 }
 
 export function parseCollabTargetEntries(text: string): ParseCollabTargetResult {
@@ -160,7 +110,6 @@ export function buildCollabTargetEmbed(
       `[${escapeMarkdown(target.projectUrl)}](<${target.projectUrl}>)`,
       target.status ? collabStatusLabel(target.status) : "Go ATTACK",
       collabTargetContactLabel(target),
-      target.claimedByUserId ? `Claimed by <@${target.claimedByUserId}>` : null,
     ].filter((part): part is string => Boolean(part));
     return `• ${parts.join(" • ")}`;
   });
@@ -186,9 +135,6 @@ export function buildCollabTargetTestPreviewEmbed(
       `[${escapeMarkdown(target.projectUrl)}](<${target.projectUrl}>)`,
       target.status ? collabStatusLabel(target.status) : "Go ATTACK",
       collabTargetContactLabel(target),
-      target.claimedByUserId
-        ? `Claimed by <@${target.claimedByUserId}>`
-        : "Available",
     ].filter((part): part is string => Boolean(part));
     return `• ${parts.join(" • ")}`;
   });
@@ -217,6 +163,5 @@ export function buildPrivateTargetLine(
     `[${target.projectUrl}](<${target.projectUrl}>)`,
     status,
     contact,
-    target.claimedByUserId ? `Claimed by <@${target.claimedByUserId}>` : null,
   ].filter((part): part is string => Boolean(part)).join(" • ");
 }

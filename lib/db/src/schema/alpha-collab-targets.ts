@@ -18,6 +18,9 @@ export const alphaCollabTargetsTable = pgTable(
     projectUrl: text("project_url").notNull(),
     contactType: text("contact_type"),
     contactValue: text("contact_value"),
+    // Kept as a fallback for targets whose legacy edit changed the X identity;
+    // the current collab submission status takes precedence when available.
+    statusSnapshot: text("status_snapshot"),
     createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

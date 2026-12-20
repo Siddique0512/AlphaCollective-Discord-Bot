@@ -746,9 +746,7 @@ async function main() {
 
     if (
       interaction.isModalSubmit() &&
-      (interaction.customId === `${collabTargetPrefix}:add-modal` ||
-        interaction.customId.startsWith(`${collabTargetPrefix}:edit-modal:`) ||
-        interaction.customId.startsWith(`${collabTargetPrefix}:assign-modal:`))
+      interaction.customId === `${collabTargetPrefix}:add-modal`
     ) {
       dispatchInteraction(interaction, () =>
         handleCollabTargetModal(
