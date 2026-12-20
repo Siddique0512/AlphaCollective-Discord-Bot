@@ -29,6 +29,8 @@ test("target storage skips completed projects, upserts links, and retains one me
       project_url text NOT NULL,
       contact_type text,
       contact_value text,
+      claimed_by_user_id text,
+      status_snapshot text,
       created_by_user_id text NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
@@ -50,7 +52,7 @@ test("target storage skips completed projects, upserts links, and retains one me
        ('test-guild', 'cm-2', 'CM Two', 'complete-project', 'https://x.com/complete-project', 'completed')`,
     );
 
-    const store = new PostgresCollabTargetStore({
+    const createStore = () => new PostgresCollabTargetStore({
       async connect() {
         return {
           query: (sql: string, values?: unknown[]) =>
@@ -59,6 +61,7 @@ test("target storage skips completed projects, upserts links, and retains one me
         };
       },
     });
+    const store = createStore();
     const input = [
       {
         projectIdentity: "pending-project",
@@ -99,6 +102,88 @@ test("target storage skips completed projects, upserts links, and retains one me
     );
     targets = await store.listTargets("test-guild");
     assert.equal(targets[0]?.status, "reached_out");
+    const targetId = targets[0]!.id;
+    assert.equal(
+      await store.updateTarget("test-guild", "pending-project", {
+        projectIdentity: "renamed-project",
+        projectUrl: "https://x.com/renamed-project",
+        contactType: "discord",
+        contactValue: "<@123456789012345678>",
+      }),
+      "updated",
+    );
+    targets = await store.listTargets("test-guild");
+    assert.equal(targets[0]?.id, targetId);
+    assert.equal(targets[0]?.projectIdentity, "renamed-project");
+    assert.equal(targets[0]?.status, "reached_out");
+    assert.equal(targets[0]?.statusSnapshot, "reached_out");
+    assert.equal(
+      await store.updateTarget("test-guild", "missing-project", input[0]!),
+      "missing",
+    );
+    await store.upsertTargets("test-guild", "owner", [{
+      projectIdentity: "other-project",
+      projectUrl: "https://x.com/other-project",
+      contactType: null,
+      contactValue: null,
+    }]);
+    assert.equal(
+      await store.updateTarget("test-guild", "renamed-project", {
+        projectIdentity: "other-project",
+        projectUrl: "https://x.com/other-project",
+        contactType: null,
+        contactValue: null,
+      }),
+      "conflict",
+    );
+    const claims = await Promise.all([
+      store.claimTarget("test-guild", "renamed-project", "cm-one"),
+      store.claimTarget("test-guild", "renamed-project", "cm-two"),
+    ]);
+    assert.equal(claims.filter((claim) => claim === "claimed").length, 1);
+    assert.equal(claims.filter((claim) => claim === "already_claimed").length, 1);
+    targets = await store.listTargets("test-guild");
+    assert.ok(["cm-one", "cm-two"].includes(targets[0]!.claimedByUserId!));
+    const claimant = targets[0]!.claimedByUserId!;
+    assert.equal(
+      (await createStore().listTargets("test-guild")).find((target) =>
+        target.projectIdentity === "renamed-project"
+      )?.claimedByUserId,
+      claimant,
+      "claim state is read from storage by a fresh store instance",
+    );
+    assert.equal(
+      await store.unclaimTarget("test-guild", "renamed-project", "someone-else"),
+      "not_claimant",
+    );
+    assert.equal(
+      await store.unclaimTarget("test-guild", "renamed-project", claimant),
+      "unclaimed",
+    );
+    assert.equal(
+      await store.assignTargetClaim("test-guild", "renamed-project", "cm-owner-assigned"),
+      true,
+    );
+    assert.equal(
+      (await store.listTargets("test-guild")).find((target) =>
+        target.projectIdentity === "renamed-project"
+      )?.claimedByUserId,
+      "cm-owner-assigned",
+    );
+    assert.equal(
+      await store.assignTargetClaim("test-guild", "renamed-project", null),
+      true,
+    );
+
+    assert.equal(
+      await store.updateTarget("test-guild", "renamed-project", {
+        projectIdentity: "complete-project",
+        projectUrl: "https://x.com/complete-project",
+        contactType: null,
+        contactValue: null,
+      }),
+      "completed",
+    );
 
     await store.saveMessageReference({
       guildId: "test-guild",
@@ -120,17 +205,28 @@ test("target storage skips completed projects, upserts links, and retains one me
       null,
     );
 
-    assert.equal(await store.removeTarget("test-guild", "pending-project"), true);
-    assert.equal(await store.removeTarget("test-guild", "pending-project"), false);
-    await store.upsertTargets("test-guild", "owner", [input[0]!]);
+    assert.equal(await store.removeTarget("test-guild", "renamed-project"), true);
+    assert.equal(await store.removeTarget("test-guild", "renamed-project"), false);
+    assert.equal(
+      await store.unclaimTarget("test-guild", "renamed-project", "cm-one"),
+      "missing",
+    );
+    await store.upsertTargets("test-guild", "owner", [{
+      projectIdentity: "renamed-project",
+      projectUrl: "https://x.com/renamed-project",
+      contactType: null,
+      contactValue: null,
+    }]);
     await connection.query(
       `UPDATE alpha_collab_submissions
-       SET status = 'completed', updated_at = now()
+       SET project_identity = 'renamed-project', status = 'completed', updated_at = now()
        WHERE project_identity = 'pending-project'`,
     );
     assert.equal(await store.pruneCompletedTargets("test-guild"), 1);
-    assert.deepEqual(await store.listTargets("test-guild"), []);
-    assert.equal(await store.removeTarget("test-guild", "pending-project"), false);
+    assert.deepEqual((await store.listTargets("test-guild")).map((target) =>
+      target.projectIdentity
+    ), ["other-project"]);
+    assert.equal(await store.removeTarget("test-guild", "renamed-project"), false);
     assert.equal(
       await store.withSetupLock("test-guild", async () => "serialized"),
       "serialized",

@@ -7,6 +7,8 @@ export type CollabTarget = {
   projectUrl: string;
   contactType: CollabTargetContactType | null;
   contactValue: string | null;
+  claimedByUserId: string | null;
+  statusSnapshot: string | null;
   createdByUserId: string;
   createdAt: Date;
   updatedAt: Date;
@@ -52,6 +54,26 @@ export interface CollabTargetStore {
     targets: readonly CollabTargetInput[],
   ): Promise<{ saved: number; skippedCompleted: number }>;
   removeTarget(guildId: string, projectIdentity: string): Promise<boolean>;
+  updateTarget(
+    guildId: string,
+    projectIdentity: string,
+    input: CollabTargetInput,
+  ): Promise<"updated" | "missing" | "conflict" | "completed">;
+  claimTarget(
+    guildId: string,
+    projectIdentity: string,
+    userId: string,
+  ): Promise<"claimed" | "already_claimed" | "missing">;
+  unclaimTarget(
+    guildId: string,
+    projectIdentity: string,
+    userId: string,
+  ): Promise<"unclaimed" | "not_claimant" | "missing">;
+  assignTargetClaim(
+    guildId: string,
+    projectIdentity: string,
+    userId: string | null,
+  ): Promise<boolean>;
   pruneCompletedTargets(guildId: string): Promise<number>;
   getMessageReference(guildId: string): Promise<TargetMessageReference | null>;
   saveMessageReference(input: {
@@ -75,6 +97,12 @@ function mapTarget(row: Record<string, unknown>): CollabTarget {
       ? null
       : String(row.contact_type) as CollabTargetContactType,
     contactValue: row.contact_value == null ? null : String(row.contact_value),
+    claimedByUserId: row.claimed_by_user_id == null
+      ? null
+      : String(row.claimed_by_user_id),
+    statusSnapshot: row.status_snapshot == null
+      ? null
+      : String(row.status_snapshot),
     createdByUserId: String(row.created_by_user_id),
     createdAt: new Date(row.created_at as string | number | Date),
     updatedAt: new Date(row.updated_at as string | number | Date),
@@ -104,7 +132,8 @@ export class PostgresCollabTargetStore implements CollabTargetStore {
       const result = await client.query(
         `SELECT t.id, t.guild_id, t.project_identity, t.project_url,
                 t.contact_type, t.contact_value, t.created_by_user_id,
-                t.created_at, t.updated_at, latest.status
+                t.created_at, t.updated_at, t.claimed_by_user_id,
+                t.status_snapshot, COALESCE(latest.status, t.status_snapshot) AS status
          FROM alpha_collab_targets t
          LEFT JOIN LATERAL (
            SELECT s.status
@@ -230,6 +259,167 @@ export class PostgresCollabTargetStore implements CollabTargetStore {
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateTarget(
+    guildId: string,
+    projectIdentity: string,
+    input: CollabTargetInput,
+  ): Promise<"updated" | "missing" | "conflict" | "completed"> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const identities = [...new Set([projectIdentity, input.projectIdentity])].sort();
+      for (const identity of identities) {
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+          [guildId, identity],
+        );
+      }
+      const current = await client.query(
+        `SELECT target.id, target.status_snapshot,
+                latest.status AS latest_status
+         FROM alpha_collab_targets target
+         LEFT JOIN LATERAL (
+           SELECT submission.status
+           FROM alpha_collab_submissions submission
+           WHERE submission.guild_id = target.guild_id
+             AND submission.project_identity = target.project_identity
+           ORDER BY submission.updated_at DESC, submission.id DESC
+           LIMIT 1
+         ) latest ON true
+         WHERE target.guild_id = $1 AND target.project_identity = $2
+         FOR UPDATE OF target`,
+        [guildId, projectIdentity],
+      );
+      if (!current.rows[0]) {
+        await client.query("COMMIT");
+        return "missing";
+      }
+      if (input.projectIdentity !== projectIdentity) {
+        const completed = await client.query(
+          `SELECT 1 FROM alpha_collab_submissions
+           WHERE guild_id = $1 AND project_identity = $2 AND status = 'completed'
+           LIMIT 1`,
+          [guildId, input.projectIdentity],
+        );
+        if (completed.rows.length) {
+          await client.query("COMMIT");
+          return "completed";
+        }
+        const duplicate = await client.query(
+          `SELECT 1 FROM alpha_collab_targets
+           WHERE guild_id = $1 AND project_identity = $2 AND id <> $3
+           LIMIT 1`,
+          [guildId, input.projectIdentity, current.rows[0].id],
+        );
+        if (duplicate.rows.length) {
+          await client.query("COMMIT");
+          return "conflict";
+        }
+      }
+      await client.query(
+        `UPDATE alpha_collab_targets
+         SET project_identity = $3,
+             project_url = $4,
+             contact_type = $5,
+             contact_value = $6,
+             status_snapshot = COALESCE($7, status_snapshot),
+             updated_at = now()
+         WHERE guild_id = $1 AND project_identity = $2`,
+        [
+          guildId,
+          projectIdentity,
+          input.projectIdentity,
+          input.projectUrl,
+          input.contactType,
+          input.contactValue,
+          current.rows[0].latest_status ?? null,
+        ],
+      );
+      await client.query("COMMIT");
+      return "updated";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async claimTarget(
+    guildId: string,
+    projectIdentity: string,
+    userId: string,
+  ): Promise<"claimed" | "already_claimed" | "missing"> {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query(
+        `UPDATE alpha_collab_targets
+         SET claimed_by_user_id = $3, updated_at = now()
+         WHERE guild_id = $1 AND project_identity = $2
+           AND (claimed_by_user_id IS NULL OR claimed_by_user_id = $3)
+         RETURNING id`,
+        [guildId, projectIdentity, userId],
+      );
+      if (result.rows.length) return "claimed";
+      const existing = await client.query(
+        `SELECT claimed_by_user_id FROM alpha_collab_targets
+         WHERE guild_id = $1 AND project_identity = $2`,
+        [guildId, projectIdentity],
+      );
+      if (!existing.rows.length) return "missing";
+      return "already_claimed";
+    } finally {
+      client.release();
+    }
+  }
+
+  async unclaimTarget(
+    guildId: string,
+    projectIdentity: string,
+    userId: string,
+  ) {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query(
+        `UPDATE alpha_collab_targets
+         SET claimed_by_user_id = NULL, updated_at = now()
+         WHERE guild_id = $1 AND project_identity = $2
+           AND claimed_by_user_id = $3
+         RETURNING id`,
+        [guildId, projectIdentity, userId],
+      );
+      if (result.rows.length) return "unclaimed" as const;
+      const existing = await client.query(
+        `SELECT 1 FROM alpha_collab_targets
+         WHERE guild_id = $1 AND project_identity = $2`,
+        [guildId, projectIdentity],
+      );
+      return existing.rows.length ? "not_claimant" as const : "missing" as const;
+    } finally {
+      client.release();
+    }
+  }
+
+  async assignTargetClaim(
+    guildId: string,
+    projectIdentity: string,
+    userId: string | null,
+  ) {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query(
+        `UPDATE alpha_collab_targets
+         SET claimed_by_user_id = $3, updated_at = now()
+         WHERE guild_id = $1 AND project_identity = $2
+         RETURNING id`,
+        [guildId, projectIdentity, userId],
+      );
+      return result.rows.length > 0;
     } finally {
       client.release();
     }

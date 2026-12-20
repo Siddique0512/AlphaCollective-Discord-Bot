@@ -19,6 +19,8 @@ export type ParsedCollabTarget = {
   contactValue: string | null;
 };
 
+export type ParsedCollabTargetEdit = ParsedCollabTarget;
+
 export type ParseCollabTargetResult =
   | { ok: true; targets: ParsedCollabTarget[] }
   | { ok: false; error: string };
@@ -27,9 +29,9 @@ function normalizeContact(input: string): {
   type: CollabTargetContactType;
   value: string;
 } | null {
-  const contactMatch = input.trim().match(/^(discord|x)\s*:\s*(.+)$/i);
+  const contactMatch = input.trim().match(/^(discord|dc|x)\s*:\s*(.+)$/i);
   if (!contactMatch?.[1] || !contactMatch[2]) return null;
-  const type = contactMatch[1].toLowerCase() as CollabTargetContactType;
+  const type = contactMatch[1].toLowerCase() === "x" ? "x" : "discord";
   const value = contactMatch[2].trim();
   if (type === "discord") {
     if (/^<@!?\d{15,22}>$/.test(value)) return { type, value };
@@ -39,6 +41,54 @@ function normalizeContact(input: string): {
   const handle = value.replace(/^@/, "");
   if (!/^[a-z0-9_]{1,15}$/i.test(handle)) return null;
   return { type, value: `@${handle}` };
+}
+
+export function parseCollabTargetEdit(
+  projectInput: string,
+  contactTypeInput: string,
+  contactValueInput: string,
+): ParseCollabTargetResult {
+  const project = normalizeXProject(projectInput);
+  if (!project) {
+    return { ok: false, error: "Enter a valid X profile link or handle." };
+  }
+  const contactType = contactTypeInput.trim();
+  const contactValue = contactValueInput.trim();
+  if (!contactType && !contactValue) {
+    return {
+      ok: true,
+      targets: [{
+        projectIdentity: project.identity,
+        projectUrl: project.url,
+        contactType: null,
+        contactValue: null,
+      }],
+    };
+  }
+  if (!contactType || !contactValue || !/^(?:dc|discord|x)$/i.test(contactType)) {
+    return {
+      ok: false,
+      error: "Use both a contact type (DC or X) and its handle, or leave both blank.",
+    };
+  }
+  const contact = normalizeContact(`${contactType}: ${contactValue}`);
+  if (!contact) {
+    return {
+      ok: false,
+      error: contactType.toLowerCase() === "x"
+        ? "Enter a valid X handle, such as @contact."
+        : "Enter a Discord mention or handle, such as <@123456789012345678>.",
+    };
+  }
+  return {
+    ok: true,
+    targets: [{
+      projectIdentity: project.identity,
+      projectUrl: project.url,
+      contactType: contact.type,
+      contactValue: contact.value,
+    }],
+  };
 }
 
 export function parseCollabTargetEntries(text: string): ParseCollabTargetResult {
@@ -107,8 +157,9 @@ export function buildCollabTargetEmbed(
   const entries = targets.map((target) => {
     const parts = [
       `[${escapeMarkdown(target.projectUrl)}](<${target.projectUrl}>)`,
-      target.status ? collabStatusLabel(target.status) : null,
+      target.status ? collabStatusLabel(target.status) : "Go ATTACK",
       collabTargetContactLabel(target),
+      target.claimedByUserId ? `Claimed by <@${target.claimedByUserId}>` : null,
     ].filter((part): part is string => Boolean(part));
     return `• ${parts.join(" • ")}`;
   });
@@ -130,8 +181,11 @@ export function buildPrivateTargetLine(
   target: CollabTarget & { status: string | null },
 ) {
   const contact = collabTargetContactLabel(target);
+  const status = target.status ? collabStatusLabel(target.status) : "Go ATTACK";
   return [
     `[${target.projectUrl}](<${target.projectUrl}>)`,
+    status,
     contact,
+    target.claimedByUserId ? `Claimed by <@${target.claimedByUserId}>` : null,
   ].filter((part): part is string => Boolean(part)).join(" • ");
 }

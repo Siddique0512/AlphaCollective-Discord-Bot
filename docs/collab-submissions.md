@@ -22,3 +22,13 @@ original submitter can change their submission status.
 `/deletecollabsinformation` is restricted to Discord user ID
 `1541106547990470762`, requires confirmation, and deletes only Collab
 submission records; the database foreign key removes associated status history.
+
+## Collab Targets
+
+The owner-managed target embed uses `alpha_collab_targets` and
+`alpha_collab_target_settings`. Apply `docs/sql/alpha-collab-targets.sql` before
+using target controls. This additive migration also adds claim ownership and a
+status snapshot column; it does not alter Collab submissions or other bot data.
+Only Discord user ID `1541106547990470762` can add, edit, reassign, release, or
+remove targets. Members with Collab Manager role `1510022601261711440` can open
+the private Update Targets view and claim or unclaim their own target claims.
