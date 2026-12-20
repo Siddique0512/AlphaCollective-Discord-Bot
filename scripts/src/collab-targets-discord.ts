@@ -122,13 +122,60 @@ type TargetTextChannel = {
   guildId: string;
   type: ChannelType.GuildText;
   messages: {
-    fetch(messageId: string): Promise<{
-      edit(payload: unknown): Promise<unknown>;
-      delete(): Promise<unknown>;
-    }>;
+    fetch(messageId: string): Promise<EditableTargetMessage>;
+    fetch(options: { limit: number }): Promise<TargetMessageCollection>;
   };
   send(payload: unknown): Promise<{ id: string }>;
 };
+
+type ExistingTargetMessage = {
+  id: string;
+  author: { id: string };
+  embeds: Array<{ title?: string; description?: string }>;
+  edit(payload: unknown): Promise<unknown>;
+  delete(): Promise<unknown>;
+};
+
+type TargetMessageCollection = {
+  values(): IterableIterator<ExistingTargetMessage>;
+};
+
+type EditableTargetMessage = {
+  edit(payload: unknown): Promise<unknown>;
+  delete(): Promise<unknown>;
+};
+
+/*
+ * The visual preview may exist before the first database reference is saved.
+ * Adopt one matching bot-authored preview on first setup instead of posting a
+ * second panel. Multiple matches are ambiguous and require manual cleanup.
+ */
+async function findUntrackedTargetPreview(
+  channel: TargetTextChannel,
+  botUserId: string | null,
+) {
+  if (!botUserId) return null;
+  const result = await channel.messages.fetch({ limit: 100 });
+  if (!result || typeof result !== "object" || !("values" in result)) return null;
+  const messages = [
+    ...(result as TargetMessageCollection).values(),
+  ];
+  const matches = messages.filter(
+    (message) =>
+      message.author?.id === botUserId &&
+      message.embeds?.some(
+        (embed) =>
+          embed.title === "🎯 Collab Targets" &&
+          embed.description?.startsWith(
+            "Hi Collective Managers, you're so washed you can't secure these easy projects. Be professional 🧌",
+          ),
+      ),
+  );
+  if (matches.length > 1) {
+    throw new Error("Multiple target embeds need manual review before setup.");
+  }
+  return matches[0] ?? null;
+}
 
 async function fetchGuildTextChannel(
   client: Client,
@@ -214,6 +261,22 @@ export async function syncCollabTargetEmbed(
         return { updated: true, cleanupComplete: true };
       } catch (error) {
         if (discordErrorCode(error) !== 10008) throw error;
+      }
+    }
+
+    if (!reference) {
+      const existingPreview = await findUntrackedTargetPreview(
+        channel,
+        client.user?.id ?? null,
+      );
+      if (existingPreview) {
+        await existingPreview.edit(payload);
+        await store.saveMessageReference({
+          guildId,
+          channelId,
+          messageId: existingPreview.id,
+        });
+        return { updated: true, cleanupComplete: true };
       }
     }
 

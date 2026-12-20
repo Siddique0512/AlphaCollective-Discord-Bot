@@ -11,6 +11,7 @@ import {
   handleCollabTargetModal,
   handleCollabTargetSetupCommand,
   reconcileCollabTargetEmbed,
+  syncCollabTargetEmbed,
 } from "./collab-targets-discord";
 import type {
   CollabTargetStore,
@@ -263,6 +264,48 @@ test("startup reconciliation edits the saved target message instead of posting a
   await reconcileCollabTargetEmbed(client as never, store, "guild");
   assert.equal(calls.filter((call) => call.kind === "edit").length, 1);
   assert.equal(calls.filter((call) => call.kind === "send").length, 0);
+});
+
+test("first setup adopts the existing visual preview instead of posting a second embed", async () => {
+  const { store, getReference } = mockStore();
+  const calls: string[] = [];
+  const existing = {
+    id: "preview-message",
+    author: { id: "bot-user" },
+    embeds: [{
+      title: "🎯 Collab Targets",
+      description:
+        "Hi Collective Managers, you're so washed you can't secure these easy projects. Be professional 🧌\n\nNo active targets.",
+    }],
+    async edit() { calls.push("edit"); },
+    async delete() {},
+  };
+  const client = {
+    user: { id: "bot-user" },
+    channels: {
+      async fetch(id: string) {
+        return {
+          id,
+          guildId: "guild",
+          type: ChannelType.GuildText,
+          messages: {
+            async fetch(input: string | { limit: number }) {
+              if (typeof input === "string") {
+                const error = new Error("message missing") as Error & { code: number };
+                error.code = 10008;
+                throw error;
+              }
+              return new Map([[existing.id, existing]]);
+            },
+          },
+          async send() { calls.push("send"); return { id: "unexpected-message" }; },
+        };
+      },
+    },
+  };
+  await syncCollabTargetEmbed(client as never, store, "guild", "channel");
+  assert.deepEqual(calls, ["edit"]);
+  assert.equal(getReference()?.messageId, "preview-message");
 });
 
 test("unauthorized target buttons are rejected ephemerally", async () => {
