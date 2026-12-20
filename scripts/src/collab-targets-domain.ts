@@ -8,6 +8,7 @@ export const collabTargetPrefix = "alpha-collab-target";
 export const collabTargetAddButtonId = `${collabTargetPrefix}:add`;
 export const collabTargetUpdateButtonId = `${collabTargetPrefix}:update`;
 export const collabTargetAddModalId = `${collabTargetPrefix}:add-modal`;
+export const collabTargetTestPreviewChannelId = "1520638977231814726";
 export const collabTargetIntroduction =
   "Hi Collective Managers, you're so washed you can't secure these easy projects. Be professional 🧌";
 
@@ -174,6 +175,36 @@ export function buildCollabTargetEmbed(
   return new EmbedBuilder()
     .setColor(embedBorderColor)
     .setTitle("🎯 Collab Targets")
+    .setDescription(description);
+}
+
+export function buildCollabTargetTestPreviewEmbed(
+  targets: readonly (CollabTarget & { status: string | null })[],
+) {
+  const entries = targets.map((target) => {
+    const parts = [
+      `[${escapeMarkdown(target.projectUrl)}](<${target.projectUrl}>)`,
+      target.status ? collabStatusLabel(target.status) : "Go ATTACK",
+      collabTargetContactLabel(target),
+      target.claimedByUserId
+        ? `Claimed by <@${target.claimedByUserId}>`
+        : "Available",
+    ].filter((part): part is string => Boolean(part));
+    return `• ${parts.join(" • ")}`;
+  });
+  const description = [
+    collabTargetIntroduction,
+    "",
+    "**TEST PREVIEW — not the persistent target message**",
+    "",
+    ...(entries.length ? entries : ["No active targets."]),
+  ].join("\n");
+  if (description.length > 4096) {
+    throw new Error("The Collab target preview is too long for one Discord embed.");
+  }
+  return new EmbedBuilder()
+    .setColor(embedBorderColor)
+    .setTitle("🎯 Collab Targets · Test Preview")
     .setDescription(description);
 }
 

@@ -16,11 +16,13 @@ import type { Logger } from "pino";
 import { collabManagerRoleId } from "./collab-discord";
 import {
   buildCollabTargetEmbed,
+  buildCollabTargetTestPreviewEmbed,
   buildPrivateTargetLine,
   collabTargetAddButtonId,
   collabTargetAddModalId,
   collabTargetOwnerId,
   collabTargetPrefix,
+  collabTargetTestPreviewChannelId,
   collabTargetUpdateButtonId,
   parseCollabTargetEntries,
   parseCollabTargetEdit,
@@ -431,6 +433,7 @@ async function replyWithPrivateTargets(
   page: number,
   ownerView: boolean,
   defer = true,
+  postTestPreview = false,
 ) {
   if (defer) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   let publicSyncFailed = false;
@@ -441,10 +444,34 @@ async function replyWithPrivateTargets(
   }
   const targets = await store.listTargets(guildId);
   const view = privateTargetComponents(targets, page, ownerView, interaction.user.id);
+  let previewPostFailed = false;
+  if (postTestPreview) {
+    try {
+      const previewChannel = await fetchGuildTextChannel(
+        client,
+        collabTargetTestPreviewChannelId,
+        guildId,
+      );
+      await previewChannel.send({
+        embeds: [buildCollabTargetTestPreviewEmbed(targets)],
+        allowedMentions: { parse: [] },
+      });
+    } catch {
+      previewPostFailed = true;
+    }
+  }
+  const notes = [
+    publicSyncFailed
+      ? "The persistent target embed could not refresh. Press Update Targets to retry."
+      : "",
+    postTestPreview
+      ? previewPostFailed
+        ? "The test preview could not be posted to #collab-suggestions."
+        : "A separate test preview was posted to #collab-suggestions."
+      : "",
+  ].filter(Boolean);
   await interaction.editReply({
-    content: publicSyncFailed
-      ? `${view.content}\n\nThe public target embed could not refresh. Press Update Targets to retry.`
-      : view.content,
+    content: [view.content, ...notes].join("\n\n"),
     components: view.components,
     allowedMentions: { parse: [] },
   });
@@ -640,6 +667,7 @@ export async function handleCollabTargetButton(
         action === "page" ? page : 0,
         true,
         !isPageInteraction,
+        interaction.customId === collabTargetUpdateButtonId,
       );
       return;
     }

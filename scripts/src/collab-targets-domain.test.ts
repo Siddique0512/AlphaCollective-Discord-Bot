@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildCollabTargetEmbed,
+  buildCollabTargetTestPreviewEmbed,
   buildPrivateTargetLine,
   collabTargetIntroduction,
   parseCollabTargetEntries,
@@ -145,4 +146,37 @@ test("unsubmitted targets show Go ATTACK without inventing contact or claimant d
   const embed = buildCollabTargetEmbed([target]).toJSON();
   assert.match(embed.description ?? "", /Go ATTACK/);
   assert.doesNotMatch(embed.description ?? "", /Contact:|Claimed by/);
+});
+
+test("test preview labels claimed and available targets and has an explicit empty state", () => {
+  const claimed: CollabTargetWithStatus = {
+    id: 1,
+    guildId: "guild",
+    projectIdentity: "claimed",
+    projectUrl: "https://x.com/claimed",
+    contactType: "x",
+    contactValue: "@agent",
+    claimedByUserId: "123456789012345678",
+    statusSnapshot: null,
+    createdByUserId: "owner",
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    updatedAt: new Date("2026-01-01T00:00:00Z"),
+    status: "reached_out",
+  };
+  const available: CollabTargetWithStatus = {
+    ...claimed,
+    id: 2,
+    projectIdentity: "available",
+    projectUrl: "https://x.com/available",
+    contactType: null,
+    contactValue: null,
+    claimedByUserId: null,
+    status: null,
+  };
+  const preview = buildCollabTargetTestPreviewEmbed([claimed, available]).toJSON();
+  assert.match(preview.title ?? "", /Test Preview/);
+  assert.match(preview.description ?? "", /Reached out • Contact: X @agent • Claimed by <@123456789012345678>/);
+  assert.match(preview.description ?? "", /Go ATTACK • Available/);
+  const empty = buildCollabTargetTestPreviewEmbed([]).toJSON();
+  assert.match(empty.description ?? "", /No active targets\./);
 });

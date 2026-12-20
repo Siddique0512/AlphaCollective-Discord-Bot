@@ -5,6 +5,7 @@ import {
   collabTargetAddButtonId,
   collabTargetAddModalId,
   collabTargetOwnerId,
+  collabTargetTestPreviewChannelId,
   collabTargetUpdateButtonId,
 } from "./collab-targets-domain";
 import { collabManagerRoleId as collabTargetManagerRoleId } from "./collab-discord";
@@ -296,7 +297,7 @@ test("Add Target opens a private modal; bulk add skips completed projects and st
 });
 
 test("Update Targets is private and Remove Target refreshes the one existing public embed", async () => {
-  const { store, getTargets } = mockStore([baseTarget()]);
+  const { store, getTargets, getReference } = mockStore([baseTarget()]);
   await store.saveMessageReference({
     guildId: "guild",
     channelId: "channel",
@@ -313,6 +314,7 @@ test("Update Targets is private and Remove Target refreshes the one existing pub
   );
   const privateReply = update.calls.at(-1)?.payload as { content: string; components: any[] };
   assert.match(privateReply.content, /https:\/\/x\.com\/project/);
+  assert.match(privateReply.content, /test preview was posted to #collab-suggestions/i);
   assert.match(privateReply.content, /Contact: Discord/);
   assert.equal(privateReply.components.length, 1);
   assert.deepEqual(
@@ -320,13 +322,29 @@ test("Update Targets is private and Remove Target refreshes the one existing pub
     ["Edit Target", "Assign CM", "Remove Target"],
   );
   assert.equal(calls.filter((call) => call.kind === "edit").length, 1);
-  assert.equal(calls.filter((call) => call.kind === "send").length, 0);
+  const previewPosts = calls.filter((call) => call.kind === "send");
+  assert.equal(previewPosts.length, 1);
+  assert.equal(previewPosts[0]?.channelId, collabTargetTestPreviewChannelId);
+  const previewPayload = previewPosts[0]?.payload as any;
+  const previewEmbed = previewPayload.embeds[0].toJSON();
+  assert.match(previewEmbed.title, /Test Preview/);
+  assert.match(previewEmbed.description, /Reached out • Contact: Discord/);
+  assert.match(previewEmbed.description, /Available/);
+  assert.equal(previewPayload.components, undefined);
+  assert.deepEqual(getReference(), {
+    guildId: "guild",
+    channelId: "channel",
+    messageId: "live-message",
+    previousChannelId: null,
+    previousMessageId: null,
+  });
 
   const remove = interactionBase();
   remove.customId = "alpha-collab-target:remove:project:0";
   await handleCollabTargetButton(remove as never, client as never, "guild", store);
   assert.equal(getTargets().length, 0);
   assert.equal(calls.filter((call) => call.kind === "edit").length, 2);
+  assert.equal(calls.filter((call) => call.kind === "send").length, 1);
   assert.equal(remove.calls[0]?.method, "deferUpdate");
   assert.match(
     String((remove.calls.at(-1)?.payload as { content: string }).content),
@@ -402,6 +420,7 @@ test("Collab Managers can privately claim and unclaim; another CM cannot take an
     view.components[0].toJSON().components.map((component: any) => component.label),
     ["Claim Target"],
   );
+  assert.equal(calls.filter((call) => call.kind === "send").length, 0);
 
   const claim = interactionBase(managerId, [collabTargetManagerRoleId]);
   claim.customId = "alpha-collab-target:claim:project:0";
@@ -504,7 +523,7 @@ test("owner can reassign a claim to a CM or release it from the private modal", 
 
 test("only the owner can edit or remove, and only owners or CMs can open Update Targets", async () => {
   const { store, getTargets } = mockStore([baseTarget()]);
-  const { client } = fakeClient();
+  const { client, calls } = fakeClient();
 
   const unauthorizedUpdate = interactionBase("not-owner");
   unauthorizedUpdate.customId = collabTargetUpdateButtonId;
@@ -529,6 +548,7 @@ test("only the owner can edit or remove, and only owners or CMs can open Update 
     );
   }
   assert.equal(getTargets().length, 1);
+  assert.equal(calls.filter((call) => call.kind === "send").length, 0);
 });
 
 test("stale edit and claim actions report removed targets without changing another project", async () => {
