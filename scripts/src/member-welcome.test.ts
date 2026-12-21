@@ -4,7 +4,8 @@ import { EmbedBuilder, type GuildMember } from "discord.js";
 import { embedBorderColor } from "./embed-theme";
 import {
   buildMemberWelcomePayload,
-  memberWelcomeChannelId,
+  memberWelcomeAccessChannelId,
+  memberWelcomeDestinationChannelId,
   sendHumanMemberWelcome,
 } from "./member-welcome";
 
@@ -25,7 +26,8 @@ test("welcome payload uses the existing dark embed style and exact welcome copy"
   const payload = buildMemberWelcomePayload(member);
   const embed = EmbedBuilder.from(payload.embeds![0] as never).toJSON();
 
-  assert.equal(memberWelcomeChannelId, "1505082151861747844");
+  assert.equal(memberWelcomeDestinationChannelId, "1584568104611090514");
+  assert.equal(memberWelcomeAccessChannelId, "1505082151861747844");
   assert.equal(payload.content, "<@123456789012345678>");
   assert.deepEqual(payload.allowedMentions, {
     users: ["123456789012345678"],
@@ -34,7 +36,7 @@ test("welcome payload uses the existing dark embed style and exact welcome copy"
   assert.equal(embed.title, "Welcome To AlphaCollective");
   assert.equal(
     embed.description,
-    `Hey <@123456789012345678>\n\nHead to <#${memberWelcomeChannelId}> to unlock access.`,
+    `Hey <@123456789012345678>\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.`,
   );
   assert.equal(embed.color, embedBorderColor);
   assert.deepEqual(embed.thumbnail, {
