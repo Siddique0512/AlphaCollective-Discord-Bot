@@ -133,6 +133,10 @@ import {
 import { handleWalletsCommand, registerWalletsCommand } from "./wallets-command";
 import { PostgresWalletsStore } from "./wallets-store";
 import {
+  memberWelcomeChannelId,
+  sendHumanMemberWelcome,
+} from "./member-welcome";
+import {
   handleLinkedAccountsButton,
   handleLinkedAccountsModal,
   linkedAccountsEditButtonId,
@@ -560,6 +564,23 @@ async function main() {
 
   client.on(Events.GuildMemberAdd, (member) => {
     if (member.guild.id !== guildId) return;
+
+    void (async () => {
+      const channel = await client.channels.fetch(memberWelcomeChannelId);
+      if (!channel?.isSendable()) {
+        logger.error(
+          { guildId, channelId: memberWelcomeChannelId },
+          "Could not send a member welcome because the configured channel is unavailable or not sendable.",
+        );
+        return;
+      }
+      await sendHumanMemberWelcome(member, (payload) => channel.send(payload));
+    })().catch((error: unknown) => {
+      logger.error(
+        { err: error, guildId, channelId: memberWelcomeChannelId, userId: member.id },
+        "Could not send the new member welcome message.",
+      );
+    });
 
     void ensureBalance(member.id).catch((error: unknown) => {
       logger.error(
