@@ -5,7 +5,7 @@ import {
 } from "discord.js";
 import { embedBorderColor } from "./embed-theme";
 
-export const memberWelcomeChannelId = "1584568104611090514";
+export const memberWelcomeChannelId = "1505082151861747844";
 
 export function buildMemberWelcomePayload(
   member: GuildMember,

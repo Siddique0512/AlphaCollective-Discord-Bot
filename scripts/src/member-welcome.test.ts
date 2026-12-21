@@ -25,6 +25,7 @@ test("welcome payload uses the existing dark embed style and exact welcome copy"
   const payload = buildMemberWelcomePayload(member);
   const embed = EmbedBuilder.from(payload.embeds![0] as never).toJSON();
 
+  assert.equal(memberWelcomeChannelId, "1505082151861747844");
   assert.equal(payload.content, "<@123456789012345678>");
   assert.deepEqual(payload.allowedMentions, {
     users: ["123456789012345678"],
