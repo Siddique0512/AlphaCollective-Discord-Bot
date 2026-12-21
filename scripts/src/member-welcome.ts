@@ -17,7 +17,7 @@ export function buildMemberWelcomePayload(
     .setColor(embedBorderColor)
     .setTitle("Welcome To AlphaCollective")
     .setDescription(
-      `Hey ${mention}\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.\n\nSubmit your account details here <#${memberWelcomeAccountDetailsChannelId}>`,
+      `Hey ${mention}\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.\n\nSubmit your account details <#${memberWelcomeAccountDetailsChannelId}>`,
     )
     .setThumbnail(member.displayAvatarURL({ extension: "png", size: 128 }));
 

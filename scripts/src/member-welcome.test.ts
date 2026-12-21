@@ -38,7 +38,7 @@ test("welcome payload uses the existing dark embed style and exact welcome copy"
   assert.equal(embed.title, "Welcome To AlphaCollective");
   assert.equal(
     embed.description,
-    `Hey <@123456789012345678>\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.\n\nSubmit your account details here <#${memberWelcomeAccountDetailsChannelId}>`,
+    `Hey <@123456789012345678>\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.\n\nSubmit your account details <#${memberWelcomeAccountDetailsChannelId}>`,
   );
   assert.equal(embed.color, embedBorderColor);
   assert.deepEqual(embed.thumbnail, {
