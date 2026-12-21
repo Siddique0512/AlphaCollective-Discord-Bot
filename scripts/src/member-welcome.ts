@@ -7,6 +7,7 @@ import { embedBorderColor } from "./embed-theme";
 
 export const memberWelcomeDestinationChannelId = "1584568104611090514";
 export const memberWelcomeAccessChannelId = "1505082151861747844";
+export const memberWelcomeAccountDetailsChannelId = "1574753624134000750";
 
 export function buildMemberWelcomePayload(
   member: GuildMember,
@@ -16,7 +17,7 @@ export function buildMemberWelcomePayload(
     .setColor(embedBorderColor)
     .setTitle("Welcome To AlphaCollective")
     .setDescription(
-      `Hey ${mention}\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.`,
+      `Hey ${mention}\n\nHead to <#${memberWelcomeAccessChannelId}> to unlock access.\n\nSubmit your account details here <#${memberWelcomeAccountDetailsChannelId}>`,
     )
     .setThumbnail(member.displayAvatarURL({ extension: "png", size: 128 }));
 
