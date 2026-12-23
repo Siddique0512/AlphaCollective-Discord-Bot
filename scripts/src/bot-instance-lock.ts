@@ -17,13 +17,29 @@ export async function acquireBotInstanceLock(
     retryMs?: number;
     signal?: AbortSignal;
     onWaiting?: () => void;
+    heartbeatMs?: number;
+    heartbeatTimeoutMs?: number;
   } = {},
 ): Promise<() => void> {
   let released = false;
   let lossReported = false;
+  let heartbeatInFlight = false;
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+  const clearHeartbeat = () => {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = undefined;
+  };
+  const destroyConnection = () => {
+    if (released) return;
+    released = true;
+    clearHeartbeat();
+    // Destroy rather than returning a session with a held lock to the pool.
+    connection.release(true);
+  };
   const lost = () => {
     if (!released && !lossReported) {
       lossReported = true;
+      destroyConnection();
       onLost();
     }
   };
@@ -38,6 +54,9 @@ export async function acquireBotInstanceLock(
         [`alphacollective:gateway:${applicationId}`],
       );
       options.signal?.throwIfAborted();
+      if (lossReported) {
+        throw new Error("The PostgreSQL lock connection was lost during acquisition.");
+      }
       if (result.rows[0]?.locked) break;
       if (!options.waitForRelease) {
         throw new Error("Another AlphaCollective bot instance is already running against this database.");
@@ -52,14 +71,36 @@ export async function acquireBotInstanceLock(
       await delay(options.retryMs ?? 2_000, undefined, { signal: options.signal });
     }
   } catch (error) {
-    released = true;
-    connection.release(true);
+    destroyConnection();
     throw error;
   }
+
+  const heartbeatMs = options.heartbeatMs ?? 15_000;
+  const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 5_000;
+  heartbeatTimer = setInterval(() => {
+    if (released || lossReported || heartbeatInFlight) return;
+    heartbeatInFlight = true;
+    let timeout: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(
+        () => reject(new Error("The PostgreSQL lock connection heartbeat timed out.")),
+        heartbeatTimeoutMs,
+      );
+      timeout.unref?.();
+    });
+    void Promise.race([
+      connection.query("SELECT TRUE AS locked").then(() => undefined),
+      timedOut,
+    ])
+      .catch(lost)
+      .finally(() => {
+        if (timeout) clearTimeout(timeout);
+        heartbeatInFlight = false;
+      });
+  }, heartbeatMs);
+  heartbeatTimer.unref?.();
+
   return () => {
-    if (released) return;
-    released = true;
-    // Destroy instead of returning a session with a held lock to the pool.
-    connection.release(true);
+    destroyConnection();
   };
 }

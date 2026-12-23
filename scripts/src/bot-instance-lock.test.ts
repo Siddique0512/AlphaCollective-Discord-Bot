@@ -39,9 +39,102 @@ test("refuses a duplicate instance before login", async () => {
 test("fails closed when the lock connection is lost", async () => {
   const connection = fakeConnection();
   let lost = 0;
-  await acquireBotInstanceLock(connection, "application", () => { lost++; });
+  const release = await acquireBotInstanceLock(connection, "application", () => { lost++; });
   connection.listeners.error();
+  connection.listeners.end();
   assert.equal(lost, 1);
+  assert.deepEqual(connection.released, [true]);
+  release();
+  assert.deepEqual(connection.released, [true]);
+});
+
+test("heartbeat query failure stops processing and destroys the uncertain lock session", async () => {
+  const connection = fakeConnection();
+  let lost = 0;
+  let processing = false;
+  const initialQuery = connection.query;
+  connection.query = async (text: string, values?: string[]) => {
+    if (text === "SELECT TRUE AS locked") {
+      connection.queries.push([text, ...(values ?? [])]);
+      throw new Error("simulated temporary database disconnect");
+    }
+    return initialQuery(text, values);
+  };
+
+  const release = await acquireBotInstanceLock(
+    connection,
+    "application",
+    () => {
+      processing = false;
+      lost++;
+    },
+    { heartbeatMs: 5, heartbeatTimeoutMs: 20 },
+  );
+  processing = true;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.equal(lost, 1);
+  assert.equal(processing, false);
+  assert.deepEqual(connection.released, [true]);
+  assert.equal(connection.queries.filter(([query]) => query === "SELECT TRUE AS locked").length, 1);
+  release();
+  assert.deepEqual(connection.released, [true]);
+});
+
+test("a stalled heartbeat times out and invokes lock-loss handling exactly once", async () => {
+  const connection = fakeConnection();
+  let lost = 0;
+  const initialQuery = connection.query;
+  connection.query = async (text: string, values?: string[]) => {
+    if (text === "SELECT TRUE AS locked") {
+      connection.queries.push([text, ...(values ?? [])]);
+      return new Promise(() => {});
+    }
+    return initialQuery(text, values);
+  };
+
+  const release = await acquireBotInstanceLock(
+    connection,
+    "application",
+    () => { lost++; },
+    { heartbeatMs: 5, heartbeatTimeoutMs: 10 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.equal(lost, 1);
+  assert.deepEqual(connection.released, [true]);
+  release();
+  assert.deepEqual(connection.released, [true]);
+});
+
+test("a restarted worker must acquire a fresh session lock before processing resumes", async () => {
+  const previous = fakeConnection();
+  let previousWorkerProcessing = true;
+  let previousRelease: (() => void) | undefined;
+  previousRelease = await acquireBotInstanceLock(
+    previous,
+    "application",
+    () => { previousWorkerProcessing = false; },
+    { heartbeatMs: 60_000 },
+  );
+  previous.listeners.error();
+  assert.equal(previousWorkerProcessing, false);
+  assert.deepEqual(previous.released, [true]);
+
+  const replacement = fakeConnection();
+  let replacementProcessing = false;
+  const replacementRelease = await acquireBotInstanceLock(
+    replacement,
+    "application",
+    () => { replacementProcessing = false; },
+    { heartbeatMs: 60_000 },
+  );
+  replacementProcessing = true;
+
+  assert.equal(replacementProcessing, true);
+  assert.equal(replacement.queries[0]?.[0], "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked");
+  previousRelease();
+  replacementRelease();
 });
 
 test("rolling handoff waits without acquiring ownership twice or releasing the old owner's lock", async () => {
