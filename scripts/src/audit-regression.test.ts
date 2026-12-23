@@ -6,7 +6,7 @@ import { MessageFlags, PermissionsBitField, PermissionFlagsBits, type ButtonInte
 import pino from "pino";
 import {
   alphaAuctionBidsTable, alphaAuctionsTable, alphaBalancesTable,
-  alphaBalanceTransactionsTable, alphaRaidsTable, alphaTreasuriesTable,
+  alphaBalanceTransactionsTable, alphaRaidRewardsTable, alphaRaidsTable, alphaTreasuriesTable,
   alphaTreasuryTransactionsTable, db, pool,
 } from "@workspace/db";
 import { createAuction, placeAuctionBid, cancelAuctionBid, settleAuction } from "./auction-service";
@@ -22,6 +22,7 @@ import {
   handleRaidDecisionButton,
   handleRaidEntriesButton,
   handleRaidRejectModal,
+  raidDmErrorCode,
 } from "./raid-discord";
 import { buildActiveRaidsMessage, raidButtonPrefix } from "./raid-view";
 import { serializeBotError } from "./bot-logging";
@@ -268,6 +269,16 @@ test("error logs exclude Discord tokens, private request bodies, and SQL paramet
   assert.deepEqual(serializeBotError(error), { type: "Error", code: 50013 });
 });
 
+test("raid DM error codes retain safe Discord identifiers only", () => {
+  assert.equal(raidDmErrorCode(Object.assign(new Error("private body"), { code: 50007 })), 50007);
+  assert.equal(raidDmErrorCode(Object.assign(new Error("private body"), { code: "ECONNRESET" })),
+    "ECONNRESET");
+  assert.equal(raidDmErrorCode(Object.assign(new Error("private body"), {
+    code: "https://discord.test/private-token",
+  })), "unknown");
+  assert.equal(raidDmErrorCode(new Error("private body")), "unknown");
+});
+
 test("raid handlers acknowledge early, isolate decisions, and preserve payment when DMs or view updates fail", async () => {
   await fixture(async (guildId) => {
     const raid = await createRaid(raidInput(guildId));
@@ -281,6 +292,7 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
     const notices: string[] = [];
     const dmAttempts: string[] = [];
     const engagementLogs: Array<Record<string, unknown>> = [];
+    const logEntries: Array<{ level: string; fields: unknown; message: string }> = [];
     let acknowledgments = 0;
     const mock = (action: string, submissionId: number, failView = false) => {
       let deferred = false;
@@ -299,7 +311,9 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
           users: { fetch: async (userId: string) => ({
             send: async () => {
               dmAttempts.push(userId);
-              if (userId === "member-a") throw new Error("test blocked DM");
+               if (userId === "member-a") {
+                 throw Object.assign(new Error("private DM details"), { code: 50007 });
+               }
             },
           }) },
           channels: {
@@ -307,6 +321,7 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
               assert.equal(channelId, "1578721146122149988");
               return {
                 isSendable: () => true,
+                isTextBased: () => false,
                 send: async (payload: Record<string, unknown>) => {
                   engagementLogs.push(payload);
                 },
@@ -316,7 +331,17 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
         },
       };
     };
-    const logger = pino({ enabled: false });
+    const logger = {
+      info(fields: unknown, message?: string) {
+        logEntries.push({ level: "info", fields, message: message ?? "" });
+      },
+      warn(fields: unknown, message?: string) {
+        logEntries.push({ level: "warn", fields, message: message ?? "" });
+      },
+      error(fields: unknown, message?: string) {
+        logEntries.push({ level: "error", fields, message: message ?? "" });
+      },
+    } as never;
     await handleRaidDecisionButton(mock("approve", submissions[0]!.id) as unknown as ButtonInteraction, guildId, logger);
     await handleRaidRejectModal(mock("reject-reason", submissions[1]!.id, true) as unknown as ModalSubmitInteraction, guildId, logger);
     await handleRaidDecisionButton(mock("approve", submissions[0]!.id) as unknown as ButtonInteraction, guildId, logger);
@@ -347,5 +372,32 @@ test("raid handlers acknowledge early, isolate decisions, and preserve payment w
     assert.equal(status("member-b"), "rejected");
     assert.equal(status("member-c"), "pending");
     assert.equal((await getRaid(guildId, raid.id))?.remainingPool, 20);
+    assert.deepEqual(dmAttempts, ["member-a", "member-b"],
+      "a failed confirmation DM must not be retried when staff repeats approval");
+    const dmFailureLog = logEntries.find((entry) =>
+      entry.message === "Raid payout succeeded; confirmation DM delivery failed.");
+    assert.ok(dmFailureLog);
+    assert.deepEqual(dmFailureLog.fields, {
+      payoutStatus: "paid",
+      confirmationDmStatus: "failed",
+      discordErrorCode: 50007,
+      guildId,
+      userId: "member-a",
+      raidId: raid.id,
+    });
+    assert.ok(!JSON.stringify(dmFailureLog).includes("private DM details"));
+    const [paidBalance] = await db.select({ balance: alphaBalancesTable.balance })
+      .from(alphaBalancesTable)
+      .where(and(eq(alphaBalancesTable.guildId, guildId), eq(alphaBalancesTable.userId, "member-a")));
+    assert.equal(paidBalance?.balance, raid.reward);
+    const paidTransactions = await db.select()
+      .from(alphaBalanceTransactionsTable)
+      .where(and(eq(alphaBalanceTransactionsTable.guildId, guildId),
+        eq(alphaBalanceTransactionsTable.userId, "member-a")));
+    assert.equal(paidTransactions.length, 1);
+    const paidRewards = await db.select()
+      .from(alphaRaidRewardsTable)
+      .where(eq(alphaRaidRewardsTable.submissionId, submissions[0]!.id));
+    assert.equal(paidRewards.length, 1);
   });
 });

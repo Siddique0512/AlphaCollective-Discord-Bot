@@ -50,6 +50,14 @@ import {
 
 const raidEngagementLogsChannelId = "1578721146122149988";
 
+export function raidDmErrorCode(error: unknown): number | string {
+  if (error === null || typeof error !== "object") return "unknown";
+  const code = (error as Record<string, unknown>).code;
+  if (typeof code === "number" && Number.isSafeInteger(code) && code >= 0) return code;
+  if (typeof code === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(code)) return code;
+  return "unknown";
+}
+
 export async function registerRaidCommand(
   token: string,
   clientId: string,
@@ -616,14 +624,16 @@ export async function handleRaidDecisionButton(
       });
     } catch (error) {
       dmDelivered = false;
-      logger.info(
+      logger.warn(
         {
-          err: error,
+          payoutStatus: "paid",
+          confirmationDmStatus: "failed",
+          discordErrorCode: raidDmErrorCode(error),
           guildId,
           userId: payment.submission.userId,
           raidId: decision.raidId,
         },
-        "Raid reward was paid, but the member DM could not be delivered.",
+        "Raid payout succeeded; confirmation DM delivery failed.",
       );
     }
 
