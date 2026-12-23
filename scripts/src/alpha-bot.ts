@@ -566,7 +566,7 @@ async function main() {
   client.on(Events.GuildMemberAdd, (member) => {
     if (member.guild.id !== guildId) return;
 
-    void (async () => {
+    void sendHumanMemberWelcome(member, async (payload) => {
       const channel = await client.channels.fetch(memberWelcomeDestinationChannelId);
       if (!channel?.isSendable()) {
         logger.error(
@@ -575,8 +575,8 @@ async function main() {
         );
         return;
       }
-      await sendHumanMemberWelcome(member, (payload) => channel.send(payload));
-    })().catch((error: unknown) => {
+      await channel.send(payload);
+    }).catch((error: unknown) => {
       logger.error(
         { err: error, guildId, channelId: memberWelcomeDestinationChannelId, userId: member.id },
         "Could not send the new member welcome message.",
