@@ -126,6 +126,7 @@ import {
 } from "./collab-targets-discord";
 import { PostgresCollabTargetStore } from "./collab-targets-store";
 import { PostgresCollabStore } from "./collab-store";
+import { collabTargetDatabaseDiagnostic } from "./collab-targets-diagnostics";
 import {
   collabSubmissionChannelEnv,
   isValidCollabChannelId,
@@ -1172,7 +1173,7 @@ async function main() {
     );
   } catch (error) {
     logger.error(
-      { err: error, guildId },
+      { err: error, guildId, ...collabTargetDatabaseDiagnostic(error) },
       "Collab target reconciliation failed; existing bot features remain available.",
     );
   }
