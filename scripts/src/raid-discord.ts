@@ -298,18 +298,17 @@ export async function handleRaidCommand(
     "create",
     "edit",
     "end",
-    "submissions",
     "submission",
   ]);
-  if (subcommand === "entries" || subcommand === "submition") {
+  if (subcommand === "submissions" || subcommand === "entries" || subcommand === "submition") {
     await interaction.reply({
-      content: "That raid command is retired. Use /raid submissions to review entries.",
+      content: "That raid command is retired. Use /raid submission to review entries.",
       flags: MessageFlags.Ephemeral,
     });
     return;
   }
   if (
-    (subcommand === "submissions" || subcommand === "submission") &&
+    subcommand === "submission" &&
     !hasRaidModerationPermissions(interaction.memberPermissions)
   ) {
     await interaction.reply({
@@ -438,7 +437,7 @@ export async function handleRaidCommand(
       return;
     }
 
-    if (subcommand === "submissions" || subcommand === "submission") {
+    if (subcommand === "submission") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const raidId = interaction.options.getInteger("raid_id", true);
       const raid = await getRaid(guildId, raidId);

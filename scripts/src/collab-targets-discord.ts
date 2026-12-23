@@ -431,10 +431,17 @@ export async function handleCollabTargetSetupCommand(
         ? "The persistent Collab target embed is ready in the selected channel."
         : "The target embed was moved, but the previous message could not be deleted yet. Run setup again to retry cleanup.",
     );
-  } catch {
-    await interaction.editReply(
-      "The Collab target embed could not be updated. Check the bot's channel permissions and try again.",
-    );
+  } catch (error) {
+    const code = error instanceof Object && "code" in error ? String(error.code) : "";
+    if (code === "42P01" || code === "42703") {
+      await interaction.editReply("Collab target storage needs the database migration in docs/sql/alpha-collab-targets.sql.");
+      return;
+    }
+    if (code === "50001" || code === "50013") {
+      await interaction.editReply("Check View Channel, Read Message History, Send Messages and Embed Links for the bot in that channel.");
+      return;
+    }
+    await interaction.editReply("The Collab target embed could not be updated. Check the selected channel and retry.");
   }
 }
 

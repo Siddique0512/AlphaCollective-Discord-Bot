@@ -11,7 +11,7 @@ export type CommandDefinition = {
 };
 const auctionRemoved = new Set(["list", "result", "results"]);
 const qualityRemoved = new Set(["configure", "review", "settings"]);
-const raidRemoved = new Set(["entries", "submition"]);
+const raidRemoved = new Set(["entries", "submition", "submissions"]);
 
 /** undefined: unchanged; null: delete only this command; array: patch only options. */
 export function retiredCommandPatch(command: CommandDefinition): CommandOption[] | null | undefined {
@@ -22,6 +22,16 @@ export function retiredCommandPatch(command: CommandDefinition): CommandOption[]
     after = before.filter(option => !auctionRemoved.has(option.name));
   } else if (command.name === "raid") {
     after = before.filter(option => !raidRemoved.has(option.name));
+  } else if (command.name === "remove" || command.name === "collect") {
+    const retired = command.name === "remove" ? ["balance"] : ["wallet", "wallets"];
+    after = before.filter(option => option.type !== 1 || !retired.includes(option.name));
+  } else if (command.name === "marketplace") {
+    after = before.flatMap(option => {
+      if (option.type === 1 && option.name === "history") return [];
+      if (option.type !== 2 || option.name !== "remove") return [option];
+      const options = option.options?.filter(sub => sub.name !== "item") ?? [];
+      return options.length ? [{ ...option, options }] : [];
+    });
   } else if (command.name === "mintquality") {
     after = before.filter(option => !qualityRemoved.has(option.name));
   } else if (command.name === "mint") {
@@ -131,6 +141,10 @@ export async function syncRetiredCommands(rest: CommandRest, applicationId: stri
       !/^auction (?:list|result|results)$/.test(path) &&
       path !== "raid entries" &&
       path !== "raid submition" &&
+      path !== "raid submissions" &&
+      path !== "remove balance" &&
+      !/^collect wallets?$/.test(path) &&
+      !/^marketplace (?:history|remove item)$/.test(path) &&
       !/^mintquality(?: (?:configure|review|settings))?$/.test(path) &&
       !/^mint quality (?:configure|review|settings)$/.test(path));
     if (apply && preserved.some(path => !paths.includes(path))) {

@@ -37,7 +37,7 @@ import {
 
 const maxAlphaBalance = 2_147_483_647;
 const checkoutLifetimeMs = 15 * 60 * 1000;
-export const marketplaceSoldOutRetentionMs = 24 * 60 * 60 * 1000;
+export const marketplaceSoldOutRetentionMs = 7 * 24 * 60 * 60 * 1000;
 
 export class MarketplaceError extends Error {
   constructor(message: string) {
@@ -487,21 +487,9 @@ export async function getMarketplaceCheckoutItem(
   return { item, status: checkout.status };
 }
 
-export async function getActiveMarketplaceItems(
-  guildId: string,
-  database: MarketplaceDatabase = db,
-) {
-  return database
-    .select()
-    .from(alphaMarketplaceItemsTable)
-    .where(
-      and(
-        eq(alphaMarketplaceItemsTable.guildId, guildId),
-        eq(alphaMarketplaceItemsTable.status, "active"),
-      ),
-    )
-    .orderBy(alphaMarketplaceItemsTable.id);
-}
+// Checkout records updatedAt in the same transaction that marks the last unit sold.
+// Maintenance retires the listing after seven days, keeping all purchase records.
+export const getActiveMarketplaceItems = listMarketplaceItemsForRefresh;
 
 export async function createMarketplaceCheckout(input: {
   guildId: string;

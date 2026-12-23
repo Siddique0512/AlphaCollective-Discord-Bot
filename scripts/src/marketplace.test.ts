@@ -356,10 +356,12 @@ test("marketplace menu uses the dark 🛒 Marketplace embed and deduplicated alp
     select.options.map((option) => [option.label, option.value]),
     [
       ["test", "item:13"],
+      ["Sold Out", "item:14"],
       ["New Drop", "item:16"],
     ],
   );
 
+  assert.match(select.options[1]!.description ?? "", /Sold out/);
   const emptySelect = buildMarketplaceMenuComponents([])[0]!.toJSON().components[0]!;
   assert.equal(emptySelect.custom_id, "alpha-marketplace:items");
   assert.equal(emptySelect.disabled, true);
@@ -1032,8 +1034,8 @@ test("marketplace command is staff scoped and add-item options contain no CAPTCH
   assert.ok(names?.includes("setup"));
   assert.ok(names?.includes("add"));
   assert.ok(names?.includes("item"));
-  assert.ok(names?.includes("remove"));
-  assert.ok(names?.includes("history"));
+  assert.equal(names?.includes("remove"), false);
+  assert.equal(names?.includes("history"), false);
   const addGroup = command.options?.find((option) => option.name === "add");
   assert.ok(addGroup && "options" in addGroup);
   const addItem = addGroup.options?.find((option) => option.name === "item");
@@ -1047,19 +1049,22 @@ test("marketplace command is staff scoped and add-item options contain no CAPTCH
   assert.ok(setupOption && "options" in setupOption);
   assert.equal(setupOption.options?.[0]?.required, true);
 
-  const removeGroup = command.options?.find((option) => option.name === "remove");
-  assert.ok(removeGroup && "options" in removeGroup);
-  const removeItem = removeGroup.options?.find((option) => option.name === "item");
-  assert.ok(removeItem && "options" in removeItem);
-  assert.equal(removeItem.options?.[0]?.name, "item");
-  assert.equal(removeItem.options?.[0]?.required, true);
-  assert.equal((removeItem.options?.[0] as { autocomplete?: boolean })?.autocomplete, true);
+});
 
-  const history = command.options?.find((option) => option.name === "history");
-  assert.ok(history && "options" in history);
-  assert.equal(history.options?.[0]?.name, "item");
-  assert.equal(history.options?.[0]?.required, false);
-  assert.equal((history.options?.[0] as { autocomplete?: boolean })?.autocomplete, true);
+test("expiry retries a failed Discord menu refresh without expiring the item twice", async () => {
+  let attempts = 0;
+  const deps = {
+    expireDue: async () => attempts ? [] : [{ id: 1, messageId: null } as never],
+    listPendingRemoval: async () => [],
+    clearMessage: async () => true,
+    syncMenu: async () => {
+      if (++attempts === 1) throw new Error("temporary outage");
+    },
+  };
+  for (let sweep = 0; sweep < 3; sweep++) {
+    await removeExpiredMarketplaceListings({} as never, "retry-expiry", { warn() {} } as never, deps);
+  }
+  assert.equal(attempts, 2);
 });
 
 test("Marketplace autocomplete restricts staff and includes archived items only for history", async () => {

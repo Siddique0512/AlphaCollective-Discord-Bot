@@ -30,7 +30,7 @@ import {
   settleAuction,
 } from "./auction-service";
 import { parseAuctionEndTime } from "./auction-domain";
-import { buildBidModal, buildPrivateSubmitWalletButton } from "./auction-bid-form";
+import { buildBidModal } from "./auction-bid-form";
 import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
   formatPrivateWinnerWalletLine,
@@ -552,8 +552,7 @@ export async function handleAuctionButton(
           embeds: bid.status === "won" ? [buildWinningBidDetails({
             ...auction, imageUrl: await resolveSavedAuctionImage(auction.imageUrl) ?? null,
           }, bid)] : [],
-          components: bid.status === "won" && !bid.walletCiphertext
-            ? [buildPrivateSubmitWalletButton(auctionId)] : [],
+          components: [],
           allowedMentions: { parse: [] },
         }, value => interaction.editReply(value));
       }
@@ -645,7 +644,7 @@ export async function handleAuctionModal(
       logger.warn({ err: error, auctionId }, "Bid committed; public auction message refresh failed.");
     }
     await interaction.editReply({
-      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid was saved for auction #${auctionId}; your bid is reserved. Winners submit their wallets privately after settlement. Use **Cancel Bid** to withdraw it before the auction ends.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
+      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid was saved for auction #${auctionId}; your bid is reserved. Use **Cancel Bid** to withdraw it before the auction ends.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
     });
   } catch (error) {
     if (committedBid) {
