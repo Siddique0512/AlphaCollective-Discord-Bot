@@ -903,6 +903,51 @@ test("expired Marketplace listings are deleted and failed deletions remain retry
   assert.equal(clearCalls, 1);
 });
 
+test("a failed sold-out dropdown refresh is retried on the next maintenance pass", async () => {
+  let menuSyncAttempts = 0;
+  const item = {
+    id: 81,
+    guildId: "menu-retry-guild-unique",
+    status: "disabled",
+    channelId: "market-channel",
+    messageId: null,
+  } as NonNullable<
+    Awaited<ReturnType<typeof import("./marketplace-service").expireSoldOutMarketplaceItems>>
+  >[number];
+  const client = { channels: {} } as unknown as
+    Parameters<typeof removeExpiredMarketplaceListings>[0];
+  const logger = { warn() {} } as unknown as
+    Parameters<typeof removeExpiredMarketplaceListings>[2];
+  const dependencies = {
+    expireDue: async () => {
+      if (menuSyncAttempts === 0) return [item];
+      return [];
+    },
+    listPendingRemoval: async () => [],
+    clearMessage: async () => true,
+    syncMenu: async () => {
+      menuSyncAttempts++;
+      if (menuSyncAttempts === 1) throw new Error("temporary Discord failure");
+    },
+  };
+
+  await removeExpiredMarketplaceListings(
+    client,
+    "menu-retry-guild-unique",
+    logger,
+    dependencies,
+  );
+  assert.equal(menuSyncAttempts, 1);
+
+  await removeExpiredMarketplaceListings(
+    client,
+    "menu-retry-guild-unique",
+    logger,
+    dependencies,
+  );
+  assert.equal(menuSyncAttempts, 2);
+});
+
 test("Wallets button privately queries only the selected item and does not expose data publicly", async () => {
   const deferCalls: unknown[] = [];
   const replyCalls: unknown[] = [];
@@ -1166,6 +1211,53 @@ test("Marketplace history command privately returns filtered archived activity a
   assert.match(replies[1].payload.content, /Removed[\s\S]*<@staff>/);
   assert.deepEqual(replies[1].payload.allowedMentions, { parse: [] });
   assert.equal(replies[1].payload.components.length, 1);
+});
+
+test("Marketplace history replies privately when filter lookup fails before loading history", async () => {
+  const replies: any[] = [];
+  const interaction = {
+    deferReply: async (payload: unknown) => { replies.push({ method: "defer", payload }); },
+    editReply: async (payload: unknown) => { replies.push({ method: "edit", payload }); },
+    options: { getString: () => "13" },
+  } as unknown as import("discord.js").ChatInputCommandInteraction;
+  let historyQueries = 0;
+
+  await handleMarketplaceHistoryCommand(interaction, "guild-1", {
+    getItem: async () => { throw Object.assign(new Error("relation missing"), { code: "42P01" }); },
+    searchItems: async () => [],
+    getHistory: async () => {
+      historyQueries++;
+      throw new Error("history query should not run");
+    },
+  });
+
+  assert.equal(replies[0].payload.flags, MessageFlags.Ephemeral);
+  assert.equal(historyQueries, 0);
+  assert.match(replies[1].payload.content, /history storage is not installed/i);
+  assert.doesNotMatch(JSON.stringify(replies), /relation missing/);
+});
+
+test("Marketplace history reports an invalid numeric filter instead of leaving the reply deferred", async () => {
+  const replies: any[] = [];
+  const interaction = {
+    deferReply: async (payload: unknown) => { replies.push({ method: "defer", payload }); },
+    editReply: async (payload: unknown) => { replies.push({ method: "edit", payload }); },
+    options: { getString: () => "0" },
+  } as unknown as import("discord.js").ChatInputCommandInteraction;
+  let itemQueries = 0;
+
+  await handleMarketplaceHistoryCommand(interaction, "guild-1", {
+    getItem: async () => {
+      itemQueries++;
+      return {} as never;
+    },
+    searchItems: async () => [],
+    getHistory: async () => { throw new Error("history query should not run"); },
+  });
+
+  assert.equal(itemQueries, 0);
+  assert.match(replies[1].payload.content, /item ID is invalid/i);
+  assert.equal(replies[1].payload.allowedMentions.parse.length, 0);
 });
 
 test("Marketplace history pagination rechecks staff permission and stays private", async () => {

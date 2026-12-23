@@ -81,6 +81,8 @@ import type { createBotLogger } from "./bot-logging";
 
 type MarketplaceLogger = ReturnType<typeof createBotLogger>;
 
+const marketplaceMenuSyncRetryGuilds = new Set<string>();
+
 export async function registerMarketplaceCommand(
   token: string,
   clientId: string,
@@ -489,13 +491,20 @@ export async function removeExpiredMarketplaceListings(
     }
   }
 
-  if (newlyExpired.length > 0 && dependencies.syncMenu) {
-    await dependencies.syncMenu().catch((error: unknown) => {
+  if (
+    dependencies.syncMenu &&
+    (newlyExpired.length > 0 || marketplaceMenuSyncRetryGuilds.has(guildId))
+  ) {
+    try {
+      await dependencies.syncMenu();
+      marketplaceMenuSyncRetryGuilds.delete(guildId);
+    } catch (error) {
+      marketplaceMenuSyncRetryGuilds.add(guildId);
       logger.warn(
         { err: error, guildId },
         "Expired Marketplace items were retired, but the 🛒 Marketplace menu could not be refreshed.",
       );
-    });
+    }
   }
 }
 
@@ -761,36 +770,37 @@ export async function handleMarketplaceHistoryCommand(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   let filterItemId: number | undefined;
   let filteredItem: AlphaMarketplaceItem | undefined;
-  const filterText = interaction.options.getString("item")?.trim();
-  if (filterText) {
-    if (/^\d+$/.test(filterText)) {
-      filterItemId = parsePositiveId(filterText);
-      filteredItem = await dependencies.getItem(guildId, filterItemId);
-    } else {
-      const matching = await dependencies.searchItems(guildId, filterText, {
-        includeArchived: true,
-      });
-      if (matching.length !== 1) {
+  try {
+    const filterText = interaction.options.getString("item")?.trim();
+    if (filterText) {
+      if (/^\d+$/.test(filterText)) {
+        filterItemId = parsePositiveId(filterText);
+        filteredItem = await dependencies.getItem(guildId, filterItemId);
+      } else {
+        const matching = await dependencies.searchItems(guildId, filterText, {
+          includeArchived: true,
+        });
+        if (matching.length !== 1) {
+          await interaction.editReply({
+            content: matching.length === 0
+              ? "No Marketplace item matched that name. Use the item suggestions to search archived items too."
+              : "Several items match that name. Select the exact item from the autocomplete suggestions.",
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        filteredItem = matching[0];
+        filterItemId = filteredItem?.id;
+      }
+      if (!filteredItem) {
         await interaction.editReply({
-          content: matching.length === 0
-            ? "No Marketplace item matched that name. Use the item suggestions to search archived items too."
-            : "Several items match that name. Select the exact item from the autocomplete suggestions.",
+          content: "No Marketplace item matched that ID.",
           allowedMentions: { parse: [] },
         });
         return;
       }
-      filteredItem = matching[0];
-      filterItemId = filteredItem?.id;
     }
-    if (!filteredItem) {
-      await interaction.editReply({
-        content: "No Marketplace item matched that ID.",
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-  }
-  try {
+
     const result = await dependencies.getHistory(guildId, {
       itemId: filterItemId,
       page: 1,
@@ -814,7 +824,9 @@ export async function handleMarketplaceHistoryCommand(
     await interaction.editReply({
       content: ["42703", "42P01"].includes(getErrorCode(error) ?? "")
         ? "Marketplace history storage is not installed. Apply docs/sql/alpha-marketplace-history.sql and retry."
-        : "Marketplace history could not be loaded. Please try again later.",
+        : error instanceof MarketplaceRequestError
+          ? error.message
+          : "Marketplace history could not be loaded. Please try again later.",
       allowedMentions: { parse: [] },
     });
   }
