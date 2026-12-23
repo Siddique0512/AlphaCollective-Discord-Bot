@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildMintAlert } from "./mint-view";
-import { OpenSeaError, OpenSeaMintProvider, mintRoleId, parseMintEvent,
+import { OpenSeaError, OpenSeaMintProvider, OpenSeaTransportError,
+  mintRoleId, openSeaFailureDiagnostic, parseMintEvent, parseRetryAfterMs,
   httpsUrl, type MintAlert, type MintEvent } from "./mint-provider";
 import { MintPoller } from "./mint-worker";
 import type { MintCursor, MintStore } from "./mint-store";
 import { mintActivityPolicy, walletExplorer } from "./mint-policy";
+import { QualityMintProvider } from "./mint-quality-provider";
 
 const contract = `0x${"a".repeat(40)}`;
 const wallet = `0x${"b".repeat(40)}`;
@@ -59,12 +61,14 @@ function providerFixture(options: {
   offerResponse?: unknown; listingPages?: unknown[]; listingResponse?: unknown;
   stats?: unknown; drop?: unknown; fail?: number;
   statsFail?: number; policy?: ReturnType<typeof mintActivityPolicy>;
+  retryAfter?: string; networkFail?: boolean; invalidJson?: boolean;
 } = {}) {
   const calls: string[] = [];
   const request = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     calls.push(url.pathname);
     assert.equal(new Headers(init?.headers).get("x-api-key"), "private-test-key");
+    if (options.networkFail) throw new Error("request contained private-test-key");
     let data: unknown;
     let status = options.fail ?? 200;
     if (url.pathname === "/api/v2/events") data = { asset_events: [rawEvent] };
@@ -90,7 +94,10 @@ function providerFixture(options: {
     else if (url.pathname.includes("/drops/")) {
       data = options.drop ?? activeDrop();
     } else data = options.collection ?? collection;
-    return new Response(JSON.stringify(data), { status });
+    return new Response(options.invalidJson ? "not json" : JSON.stringify(data), {
+      status,
+      headers: options.retryAfter ? { "retry-after": options.retryAfter } : undefined,
+    });
   }) as typeof fetch;
   return { provider: new OpenSeaMintProvider("private-test-key", request, options.policy), calls };
 }
@@ -259,8 +266,52 @@ test("missing floor symbol is omitted without blocking otherwise verified OpenSe
   assert.equal(result?.floor, undefined);
 });
 test("provider errors disclose only status, not API keys or remote error bodies", async () => {
-  await assert.rejects(providerFixture({ fail: 429 }).provider.enrich([event]),
-    (error: unknown) => error instanceof OpenSeaError && error.message === "OpenSea HTTP 429");
+  await assert.rejects(providerFixture({ fail: 429, retryAfter: "120" }).provider.enrich([event]),
+    (error: unknown) => error instanceof OpenSeaError &&
+      error.message === "OpenSea HTTP 429" && error.retryAfterMs === 120_000);
+  await assert.rejects(providerFixture({ networkFail: true }).provider.events(900, 1000),
+    (error: unknown) => error instanceof OpenSeaTransportError &&
+      error.message === "OpenSea request failed or timed out." &&
+      !error.message.includes("private-test-key"));
+  await assert.rejects(providerFixture({ invalidJson: true }).provider.supportedNetworks(),
+    (error: unknown) => error instanceof OpenSeaTransportError &&
+      error.kind === "invalid_response");
+});
+test("OpenSea failures expose only safe categories, HTTP status and bounded Retry-After", () => {
+  assert.deepEqual(openSeaFailureDiagnostic(new OpenSeaError(401)),
+    { category: "authentication", status: 401, retryAfterMs: undefined });
+  assert.equal(openSeaFailureDiagnostic(new OpenSeaError(403))?.category, "authentication");
+  assert.equal(openSeaFailureDiagnostic(new OpenSeaError(429, 120_000))?.category, "rate_limit");
+  assert.equal(openSeaFailureDiagnostic(new OpenSeaError(503))?.category, "transient_service");
+  assert.equal(openSeaFailureDiagnostic(new OpenSeaError(400))?.category, "request_rejected");
+  assert.deepEqual(openSeaFailureDiagnostic(new OpenSeaTransportError("network")),
+    { category: "network" });
+  assert.equal(parseRetryAfterMs("2.5", 1_000), 2_500);
+  assert.equal(parseRetryAfterMs("Thu, 01 Jan 1970 00:00:03 GMT", 1_000), 2_000);
+  assert.equal(parseRetryAfterMs("999999999", 1_000), 24 * 60 * 60 * 1000);
+  assert.equal(parseRetryAfterMs("not-a-date", 1_000), undefined);
+});
+test("quality wrapper rethrows OpenSea failures instead of recording a false rejection", async () => {
+  let audits = 0;
+  const provider = new QualityMintProvider({
+    async events() { return { events: [event], next: undefined }; },
+    async enrich() { throw new OpenSeaError(503); },
+  }, { async inspect() { return { evidence: {}, observations: [] }; } }, {
+    async policy() { return {} as never; },
+    async audit() { audits++; },
+  });
+  await assert.rejects(provider.enrich([event]),
+    (error: unknown) => error instanceof OpenSeaError && error.status === 503);
+  assert.equal(audits, 0);
+  const missing = new QualityMintProvider({
+    async events() { return { events: [event], next: undefined }; },
+    async enrich() { throw new OpenSeaError(404); },
+  }, { async inspect() { return { evidence: {}, observations: [] }; } }, {
+    async policy() { return {} as never; },
+    async audit() { audits++; },
+  });
+  assert.equal(await missing.enrich([event]), undefined);
+  assert.equal(audits, 1);
 });
 test("embed uses near-black, full copyable linked wallets, and allows exactly one role ping", () => {
   const secondWallet = `0x${"c".repeat(40)}`;
@@ -528,6 +579,7 @@ class MemoryStore implements MintStore {
 }
 const logger = { error() {}, warn() {} };
 function pollFixture(options: { store?: MemoryStore; sendFail?: boolean; apiFail?: boolean;
+  apiErrors?: unknown[]; clock?: { value: number }; warnings?: Array<{ fields: unknown; message?: string }>;
   next?: string; permissionFail?: boolean } = {}) {
   const store = options.store ?? new MemoryStore();
   const calls: (string | undefined)[] = [];
@@ -536,13 +588,18 @@ function pollFixture(options: { store?: MemoryStore; sendFail?: boolean; apiFail
     async events(_after: number, _before: number, next?: string) {
       calls.push(next);
       if (options.apiFail) throw new OpenSeaError(429);
+      if (options.apiErrors?.length) throw options.apiErrors.shift();
       return { events: [event], next: options.next };
     },
     async enrich() { return alert; },
   };
+  const testLogger = {
+    error() {},
+    warn(fields: unknown, message?: string) { options.warnings?.push({ fields, message }); },
+  };
   const poller = new MintPoller(provider, store, async () => {
     sends++; if (options.sendFail) throw new Error("ambiguous send"); return "message-id";
-  }, logger, () => 1000, async () => {
+  }, testLogger, () => options.clock?.value ?? 1000, async () => {
     if (options.permissionFail) throw new Error("missing permission");
   });
   return { store, calls, poller, get sends() { return sends; } };
@@ -587,12 +644,129 @@ test("missing permissions cannot consume a persistent alert claim", async () => 
 });
 test("rate limits leave the processing checkpoint intact for a subsequent retry", async () => {
   const fixture = pollFixture({ apiFail: true });
-  await assert.rejects(fixture.poller.tick(), OpenSeaError);
+  await fixture.poller.tick();
   assert.equal(fixture.store.state.after, 900);
   assert.equal(fixture.sends, 0);
   const retry = pollFixture({ store: fixture.store });
   await retry.poller.tick();
   assert.equal(retry.sends, 1);
+});
+test("authentication failures are logged safely, backed off, and retry the same checkpoint", async () => {
+  const clock = { value: 1000 };
+  const warnings: Array<{ fields: unknown; message?: string }> = [];
+  const fixture = pollFixture({
+    apiErrors: [new OpenSeaError(401)],
+    clock,
+    warnings,
+  });
+  await fixture.poller.tick();
+  assert.equal(fixture.store.state.after, 900);
+  assert.equal(fixture.sends, 0);
+  assert.equal(fixture.calls.length, 1);
+  assert.deepEqual(warnings[0]?.fields, {
+    openSeaFailure: "authentication",
+    status: 401,
+    retryAfterMs: undefined,
+    retryInMs: 5 * 60_000,
+  });
+  clock.value = 1299;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 1);
+  clock.value = 1300;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 2);
+  assert.equal(fixture.sends, 1);
+});
+test("a failed startup network preflight defers polling but leaves the worker retryable", async () => {
+  const clock = { value: 1000 };
+  const fixture = pollFixture({ clock });
+  assert.equal(fixture.poller.deferOpenSeaFailure(new OpenSeaError(401)), true);
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 0);
+  clock.value = 1300;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(fixture.sends, 1);
+});
+test("429 Retry-After is honored while the pending event checkpoint remains unchanged", async () => {
+  const clock = { value: 1000 };
+  const warnings: Array<{ fields: unknown; message?: string }> = [];
+  const fixture = pollFixture({
+    apiErrors: [new OpenSeaError(429, 120_000)],
+    clock,
+    warnings,
+  });
+  await fixture.poller.tick();
+  assert.equal(fixture.store.state.after, 900);
+  assert.equal(fixture.sends, 0);
+  assert.deepEqual(warnings[0]?.fields, {
+    openSeaFailure: "rate_limit",
+    status: 429,
+    retryAfterMs: 120_000,
+    retryInMs: 120_000,
+  });
+  clock.value = 1119;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 1);
+  clock.value = 1120;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 2);
+  assert.equal(fixture.sends, 1);
+});
+test("temporary service Retry-After overrides exponential retry delay", async () => {
+  const clock = { value: 1000 };
+  const warnings: Array<{ fields: unknown; message?: string }> = [];
+  const fixture = pollFixture({
+    apiErrors: [new OpenSeaError(503, 180_000)],
+    clock,
+    warnings,
+  });
+  await fixture.poller.tick();
+  assert.equal((warnings[0]?.fields as { retryInMs: number }).retryInMs, 180_000);
+  clock.value = 1179;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 1);
+  clock.value = 1180;
+  await fixture.poller.tick();
+  assert.equal(fixture.sends, 1);
+});
+test("temporary OpenSea outages use increasing backoff and recover without skipping or duplicating", async () => {
+  const clock = { value: 1000 };
+  const warnings: Array<{ fields: unknown; message?: string }> = [];
+  const fixture = pollFixture({
+    apiErrors: [new OpenSeaError(503), new OpenSeaError(503)],
+    clock,
+    warnings,
+  });
+  await fixture.poller.tick();
+  assert.equal(fixture.store.state.after, 900);
+  clock.value = 1060;
+  await fixture.poller.tick();
+  assert.equal(fixture.store.state.after, 900);
+  assert.equal((warnings[1]?.fields as { retryInMs: number }).retryInMs, 120_000);
+  clock.value = 1179;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 2);
+  clock.value = 1180;
+  await fixture.poller.tick();
+  assert.equal(fixture.calls.length, 3);
+  assert.equal(fixture.sends, 1);
+  assert.equal(fixture.store.messages, 1);
+});
+test("transient failure followed by worker restart resumes the saved page once", async () => {
+  const store = new MemoryStore();
+  const clock = { value: 1000 };
+  const failed = pollFixture({ store, apiErrors: [new OpenSeaError(503)], clock });
+  await failed.poller.tick();
+  assert.equal(store.state.after, 900);
+  const restarted = pollFixture({ store, clock });
+  await restarted.poller.tick();
+  assert.equal(restarted.calls.length, 1);
+  assert.equal(restarted.sends, 1);
+  const secondRestart = pollFixture({ store, clock });
+  await secondRestart.poller.tick();
+  assert.equal(secondRestart.sends, 0);
+  assert.equal(store.messages, 1);
 });
 test("durable pagination resumes after bounded pages without skipping backlog", async () => {
   const fixture = pollFixture({ next: "page-two" });

@@ -1,4 +1,11 @@
-import { OpenSeaMintProvider, object, type MintAlert, type MintEvent } from "./mint-provider";
+import {
+  OpenSeaError,
+  OpenSeaMintProvider,
+  OpenSeaTransportError,
+  object,
+  type MintAlert,
+  type MintEvent,
+} from "./mint-provider";
 import { evaluateMintQuality, type QualityEvidence, type QualityPolicy, type QualityResult } from "./mint-quality";
 
 export interface QualityRepository {
@@ -83,8 +90,16 @@ export class QualityMintProvider {
     let alert: MintAlert | undefined;
     try {
       alert = await this.base.enrich(events, signal, reason => observations.push(reason));
-    } catch {
-      observations.push("MARKET_PROVIDER_UNAVAILABLE: Current market data could not be verified.");
+    } catch (error) {
+      // Provider outages are not failed eligibility checks. Bubble them up so
+      // the poller retains its current page and retries instead of advancing.
+      if (error instanceof OpenSeaError && error.status === 404) {
+        observations.push("MARKET_PROVIDER_UNAVAILABLE: Current market data could not be verified.");
+      } else if (error instanceof OpenSeaError || error instanceof OpenSeaTransportError) {
+        throw error;
+      } else {
+        observations.push("MARKET_PROVIDER_UNAVAILABLE: Current market data could not be verified.");
+      }
     }
     if (!alert) {
       const result: QualityResult = {

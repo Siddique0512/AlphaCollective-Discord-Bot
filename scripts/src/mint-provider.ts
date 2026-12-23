@@ -99,7 +99,59 @@ export interface MintAlert {
   mintStart?: MintStartEvidence;
 }
 export class OpenSeaError extends Error {
-  constructor(public readonly status: number) { super(`OpenSea HTTP ${status}`); }
+  constructor(public readonly status: number, public readonly retryAfterMs?: number) {
+    super(`OpenSea HTTP ${status}`);
+  }
+}
+
+export class OpenSeaTransportError extends Error {
+  constructor(public readonly kind: "network" | "invalid_response") {
+    super(kind === "network" ? "OpenSea request failed or timed out." :
+      "OpenSea returned invalid JSON.");
+  }
+}
+
+export type OpenSeaFailureCategory =
+  | "authentication"
+  | "rate_limit"
+  | "transient_service"
+  | "request_rejected"
+  | "network"
+  | "invalid_response";
+
+export interface OpenSeaFailureDiagnostic {
+  category: OpenSeaFailureCategory;
+  status?: number;
+  retryAfterMs?: number;
+}
+
+export function openSeaFailureDiagnostic(error: unknown): OpenSeaFailureDiagnostic | undefined {
+  if (error instanceof OpenSeaError) {
+    const category: OpenSeaFailureCategory =
+      error.status === 401 || error.status === 403 ? "authentication" :
+      error.status === 429 ? "rate_limit" :
+      error.status === 408 || error.status === 425 || error.status >= 500
+        ? "transient_service" : "request_rejected";
+    return { category, status: error.status, retryAfterMs: error.retryAfterMs };
+  }
+  if (error instanceof OpenSeaTransportError) {
+    return { category: error.kind };
+  }
+  return undefined;
+}
+
+export function parseRetryAfterMs(value: string | null, nowMs = Date.now()): number | undefined {
+  if (!value) return;
+  let delayMs: number;
+  if (/^\d+(?:\.\d+)?$/.test(value.trim())) {
+    delayMs = Number(value.trim()) * 1000;
+  } else {
+    const dateMs = Date.parse(value);
+    if (!Number.isFinite(dateMs)) return;
+    delayMs = dateMs - nowMs;
+  }
+  if (!Number.isFinite(delayMs) || delayMs < 0) return;
+  return Math.min(Math.ceil(delayMs), 24 * 60 * 60 * 1000);
 }
 export class OpenSeaMintProvider {
   constructor(private readonly key: string,
@@ -115,10 +167,11 @@ export class OpenSeaMintProvider {
         signal: AbortSignal.any([AbortSignal.timeout(20_000), ...(signal ? [signal] : [])]),
         redirect: "error",
       });
-    } catch { throw new Error("OpenSea request failed or timed out."); }
-    if (!response.ok) throw new OpenSeaError(response.status);
+    } catch { throw new OpenSeaTransportError("network"); }
+    if (!response.ok) throw new OpenSeaError(response.status,
+      parseRetryAfterMs(response.headers.get("retry-after")));
     try { return object(await response.json()); }
-    catch { throw new Error("OpenSea returned invalid JSON."); }
+    catch { throw new OpenSeaTransportError("invalid_response"); }
   }
 
   async supportedNetworks(signal?: AbortSignal): Promise<string[]> {

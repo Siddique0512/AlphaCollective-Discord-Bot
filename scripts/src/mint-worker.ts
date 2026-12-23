@@ -3,6 +3,7 @@ import { PermissionFlagsBits, type Client } from "discord.js";
 import type { pool as databasePool } from "@workspace/db";
 import type { Logger } from "pino";
 import { mintChannelId, mintRoleId, mintNetworks, OpenSeaError, OpenSeaMintProvider,
+  openSeaFailureDiagnostic,
   type MintAlert, type MintEvent } from "./mint-provider";
 import { PostgresMintStore, type MintStore } from "./mint-store";
 import { buildMintAlert } from "./mint-view";
@@ -24,6 +25,8 @@ export class MintPoller {
   private initialized = false;
   private cursorState?: MintCursor;
   private cooldownUntilMs?: number;
+  private providerRetryUntilMs?: number;
+  private providerFailureCount = 0;
   constructor(private readonly provider: Provider, private readonly store: MintStore,
     private readonly send: (alert: MintAlert) => Promise<string>,
     private readonly logger: Pick<Logger, "error" | "warn">,
@@ -35,6 +38,36 @@ export class MintPoller {
     return this.running ??= this.poll().finally(() => { this.running = undefined; });
   }
   async stop() { this.abort.abort(); await this.running?.catch(() => {}); }
+  deferOpenSeaFailure(error: unknown) {
+    return this.recordOpenSeaFailure(error);
+  }
+  private recordOpenSeaFailure(error: unknown) {
+    const diagnostic = openSeaFailureDiagnostic(error);
+    if (!diagnostic) return false;
+    this.providerFailureCount++;
+    const exponentialDelay = Math.min(
+      60_000 * 2 ** Math.min(this.providerFailureCount - 1, 4),
+      15 * 60_000,
+    );
+    const retryInMs =
+      diagnostic.category === "authentication" ? 5 * 60_000 :
+      diagnostic.category === "rate_limit" ? diagnostic.retryAfterMs ?? 5 * 60_000 :
+      diagnostic.category === "transient_service" ? diagnostic.retryAfterMs ?? exponentialDelay :
+      diagnostic.category === "request_rejected" ? 5 * 60_000 :
+      exponentialDelay;
+    this.providerRetryUntilMs = this.now() * 1000 + retryInMs;
+    this.logger.warn({
+      openSeaFailure: diagnostic.category,
+      status: diagnostic.status,
+      retryAfterMs: diagnostic.retryAfterMs,
+      retryInMs,
+    }, "OpenSea request failed; retry scheduled and current checkpoint retained.");
+    return true;
+  }
+  private clearOpenSeaBackoff() {
+    this.providerFailureCount = 0;
+    this.providerRetryUntilMs = undefined;
+  }
   private async readCooldownUntil(fallback?: number) {
     try {
       return await this.store.cooldownUntil?.() ?? fallback;
@@ -62,6 +95,8 @@ export class MintPoller {
       this.cooldownUntilMs !== undefined &&
       this.cooldownUntilMs > now * 1000
     ) return;
+    if (this.providerRetryUntilMs !== undefined &&
+        this.providerRetryUntilMs > now * 1000) return;
     // Compatibility for test/custom stores that do not expose the durable
     // cooldown timestamp. Production PostgresMintStore uses the cached timestamp.
     if (!this.store.cooldownUntil && !await this.store.ready()) return;
@@ -74,8 +109,14 @@ export class MintPoller {
       this.cursorState = cursor;
     }
     for (let page = 0; page < 5 && !this.abort.signal.aborted; page++) {
-      const result = await this.provider.events(Math.max(0, cursor.after - 120),
-        cursor.before!, cursor.next, this.abort.signal);
+      let result: { events: MintEvent[]; next?: string };
+      try {
+        result = await this.provider.events(Math.max(0, cursor.after - 120),
+          cursor.before!, cursor.next, this.abort.signal);
+      } catch (error) {
+        if (this.recordOpenSeaFailure(error)) return;
+        throw error;
+      }
       const groups = new Map<string, MintEvent[]>();
       for (const event of result.events) {
         if (event.timestamp < cursor.after - 120 || event.timestamp > cursor.before!) continue;
@@ -94,13 +135,24 @@ export class MintPoller {
         } catch (error) {
           // A newly indexed NFT can reference collection metadata that does not
           // exist yet. Suppress it temporarily without blocking other collections.
-          if (!(error instanceof OpenSeaError && error.status === 404)) throw error;
+          if (error instanceof OpenSeaError && error.status === 404) {
+            this.clearOpenSeaBackoff();
+          } else if (this.recordOpenSeaFailure(error)) {
+            return;
+          } else {
+            throw error;
+          }
         }
-        if (!alert) { this.rejected.set(key, this.now() + 300); continue; }
+        if (!alert) {
+          this.clearOpenSeaBackoff();
+          this.rejected.set(key, this.now() + 300);
+          continue;
+        }
         await this.checkDestination();
         if (this.abort.signal.aborted) return;
         if (alert.timestamp < this.now() - 15 * 60) continue;
         if (!await this.store.claim(alert)) {
+          this.clearOpenSeaBackoff();
           this.cooldownUntilMs = await this.readCooldownUntil(
             (this.now() + 60) * 1000,
           );
@@ -121,6 +173,7 @@ export class MintPoller {
           this.logger.error({ chain: alert.chain, collection: alert.slug },
             "Mint alert delivery uncertain; automatic resend suppressed. Check channel before manual recovery.");
         }
+        this.clearOpenSeaBackoff();
         // At most one attempted send per tick; the durable store enforces the
         // random 15–30 minute interval across ticks and restarts.
         return;
@@ -132,6 +185,7 @@ export class MintPoller {
         const completed = { after: cursor.before! };
         this.cursorState = completed;
         if (cursor.next) await this.store.save(completed);
+        this.clearOpenSeaBackoff();
         return;
       }
       if (result.next === cursor.next) throw new Error("OpenSea repeated its page cursor.");
@@ -139,6 +193,7 @@ export class MintPoller {
       this.cursorState = cursor;
       await this.store.save(cursor);
     }
+    if (!this.abort.signal.aborted) this.clearOpenSeaBackoff();
   }
 }
 
@@ -151,9 +206,17 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
     return async () => {};
   }
   const opensea = new OpenSeaMintProvider(key);
-  const supported = await opensea.supportedNetworks();
-  const missing = mintNetworks.filter(chain => !supported.includes(chain));
-  if (missing.length) throw new Error(`OpenSea mint network support missing: ${missing.join(", ")}`);
+  let startupOpenSeaFailure: unknown;
+  try {
+    const supported = await opensea.supportedNetworks();
+    const missing = mintNetworks.filter(chain => !supported.includes(chain));
+    if (missing.length) throw new Error(`OpenSea mint network support missing: ${missing.join(", ")}`);
+  } catch (error) {
+    if (!openSeaFailureDiagnostic(error)) throw error;
+    // A temporary startup API failure must not permanently disable this
+    // optional worker until the whole bot is restarted.
+    startupOpenSeaFailure = error;
+  }
   const destination = async () => {
     const guild = await client.guilds.fetch(guildId);
     const channel = await guild.channels.fetch(mintChannelId);
@@ -188,6 +251,7 @@ export async function startMintAlerts(client: Client, pool: typeof databasePool,
   };
   const poller = new MintPoller(provider, store, send, logger, undefined,
     async () => { await destination(); });
+  if (startupOpenSeaFailure) poller.deferOpenSeaFailure(startupOpenSeaFailure);
   const tick = () => {
     void poller.tick().catch(() =>
       logger.warn("Mint alert poll failed; checkpoint retained, retrying next interval. Check OpenSea access/rate limits."));

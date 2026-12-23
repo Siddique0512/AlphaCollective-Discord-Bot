@@ -133,8 +133,15 @@ older than 15 minutes are consumed without stale pings. Very delayed indexing or
 an outage longer than 15 minutes can cause missed alerts. This is discovery through
 OpenSea's indexed events, not a complete independent blockchain indexer.
 Ineligible collections are briefly cached for five minutes to limit API traffic.
-Busy networks can exceed the key's quota: rate-limit failures retain checkpoints
-and retry at the next interval. Request failures are logged without secrets.
+Authentication failures are logged as a safe category plus HTTP status and retry
+after five minutes. HTTP 429 responses honor a bounded `Retry-After` value (or
+use a five-minute delay when the header is absent). Temporary service, network,
+and invalid-response failures use exponential backoff from one minute to fifteen
+minutes. These failures do not advance the current page checkpoint; an initial
+`/chains` API failure also leaves the optional worker scheduled to retry instead
+of disabling it until a bot restart. Logs never include API keys, response bodies,
+or raw exception messages. Retry backoff is process-local; the page checkpoint
+and duplicate-send claims remain durable across restarts.
 
 ## Activation
 
