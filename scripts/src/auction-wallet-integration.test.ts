@@ -66,10 +66,9 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
       assert.equal((await getAuctionBids(auction.id, tx))[0]?.amount, 100);
       assert.equal((await tx.select().from(alphaBalancesTable)
         .where(eq(alphaBalancesTable.userId, "winner")))[0]?.balance, 400);
-      const legacyRefund = await cancelAuctionBid("isolated", auction.id, "winner", tx);
-      assert.equal(legacyRefund.amount, 100);
+      await assert.rejects(cancelAuctionBid("isolated", auction.id, "winner", tx), /cannot be cancelled/);
       assert.equal((await tx.select().from(alphaBalancesTable)
-        .where(eq(alphaBalancesTable.userId, "winner")))[0]?.balance, 500);
+        .where(eq(alphaBalancesTable.userId, "winner")))[0]?.balance, 400);
       const [legacyAuction] = await tx.insert(alphaAuctionsTable).values({
         guildId: "isolated", creatorId: "staff", title: "Legacy schema settlement",
         projectX: "@test", description: "No wallet columns", spots: 1, spotType: "WL",
@@ -110,7 +109,7 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
       ))).rows[0]?.count ?? 0);
       await tx.execute(sql.raw(`ALTER TABLE pg_temp.alpha_auction_bid_events
         ADD CONSTRAINT test_reject_event CHECK (user_id <> 'rollback-user' OR action <> 'placed')`));
-      await assert.rejects(placeAuctionBid("isolated", auction.id, "rollback-user", 100, tx),
+      await assert.rejects(placeAuctionBid("isolated", auction.id, "rollback-user", 101, tx),
         error => (error as { cause?: { code?: string } }).cause?.code === "23514");
       assert.deepEqual(await tx.select().from(alphaBalancesTable), balancesBeforeRollback);
       assert.equal((await tx.select().from(alphaAuctionBidsTable)
@@ -171,16 +170,16 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
         await tx.update(alphaAuctionsTable).set({ status: "cancelled" })
           .where(eq(alphaAuctionsTable.id, formAuction.id));
       }
-      const first = await placeAuctionBid("isolated", auction.id, "loser", 1, tx);
-      assert.equal(first.amount, 1);
+      const first = await placeAuctionBid("isolated", auction.id, "loser", 101, tx);
+      assert.equal(first.amount, 101);
       assert.equal(first.walletCiphertext, null);
       assert.equal(first.walletNetwork, null);
       await assert.rejects(saveWinnerWallet("isolated", auction.id, "loser", wallet, tx), /completed/);
       await assert.rejects(
-        placeAuctionBid("isolated", auction.id, "winner", 1, tx),
+        placeAuctionBid("isolated", auction.id, "winner", 101, tx),
         /higher than the current highest bid/,
       );
-      await placeAuctionBid("isolated", auction.id, "winner", 2, tx);
+      await placeAuctionBid("isolated", auction.id, "winner", 102, tx);
       await assert.rejects(placeAuctionBid("isolated", auction.id, "winner", 501, tx), /enough available/);
       await placeAuctionBid("isolated", auction.id, "winner", 200, tx);
       await assert.rejects(placeAuctionBid("other", auction.id, "winner", 205, tx), /not found/);
@@ -190,11 +189,11 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
       const balances = await tx.select().from(alphaBalancesTable);
       assert.equal(balances.find(row => row.userId === "winner")?.balance, 300);
       assert.equal(balances.find(row => row.userId === "loser")?.balance, 500);
-      assert.equal((await tx.select().from(alphaTreasuriesTable))[0]?.balance, 180);
+      assert.equal((await tx.select().from(alphaTreasuriesTable))[0]?.balance, 300);
       const transactions = await tx.select().from(alphaTreasuryTransactionsTable);
       assert.equal(transactions.length, 2);
       const originalAuctionTransaction = transactions.find(item => item.auctionId === auction.id);
-      assert.equal(originalAuctionTransaction?.burned, 80);
+      assert.equal(originalAuctionTransaction?.burned, 0);
       assert.equal((await tx.select().from(alphaAuctionBidsTable).where(
         eq(alphaAuctionBidsTable.userId, "winner")))[0]?.status, "won");
       await assert.rejects(getOwnWinningBid("isolated", auction.id, "loser", tx), /Only a winner/);
@@ -371,3 +370,4 @@ test("temporary PostgreSQL tables verify wallet-free bidding, winner-only encryp
     if (original === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = original;
   }
 });
+

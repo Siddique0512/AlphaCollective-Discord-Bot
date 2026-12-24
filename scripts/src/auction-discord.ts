@@ -16,15 +16,12 @@ import {
   AuctionError,
   AuctionWalletStorageError,
   cancelAuction,
-  cancelAuctionBid,
   createAuction,
   editAuction,
   getAuction,
   getAuctionBids,
   getOpenAuctionsDue,
   getNextOpenAuctionDeadline,
-  getTreasuryBalance,
-  getTreasuryHistory,
   placeAuctionBid,
   saveAuctionMessage,
   settleAuction,
@@ -47,7 +44,6 @@ import {
   buildAuctionResultsMessage,
   buildWinningBidDetails,
   buildEntriesMessage,
-  buildTreasuryMessage,
   type AuctionBidDisplay,
 } from "./auction-view";
 
@@ -219,8 +215,6 @@ async function createAuctionFromCommand(
 ) {
   const channelId = interaction.channelId;
   if (!channelId) throw new AuctionError("Create auctions from a server channel.");
-  const burnPercentage =
-    interaction.options.getInteger("burn_percentage") ?? 40;
   const auction = await createAuction({
     guildId,
     creatorId: interaction.user.id,
@@ -232,7 +226,6 @@ async function createAuctionFromCommand(
     endsAt: parseAuctionEndTime(
       interaction.options.getString("end_time", true),
     ),
-    burnPercentage,
     imageUrl: validateImageUrl(interaction.options.getString("image")),
     rules: interaction.options.getString("rules")?.trim() || null,
     channelId,
@@ -247,7 +240,7 @@ async function createAuctionFromCommand(
     const message = await sendWithOptionalAuctionImage(payload, async value => await channel.send(value));
     await saveAuctionMessage(guildId, auction.id, message.id);
     await interaction.editReply(
-      `Auction **#${auction.id}** is live: ${message.url}\nBurn: ${auction.burnPercentage}% · Treasury: ${auction.treasuryPercentage}%.`,
+      `Auction **#${auction.id}** is live: ${message.url}`,
     );
   } catch (error) {
     await cancelAuction(guildId, auction.id).catch(() => undefined);
@@ -268,7 +261,6 @@ async function editAuctionFromCommand(
   const spots = interaction.options.getInteger("spots");
   const spotType = interaction.options.getString("spot_type");
   const endTime = interaction.options.getString("end_time");
-  const burnPercentage = interaction.options.getInteger("burn_percentage");
   const image = interaction.options.getString("image");
   const rules = interaction.options.getString("rules");
 
@@ -278,7 +270,6 @@ async function editAuctionFromCommand(
   if (spots !== null) changes.spots = spots;
   if (spotType !== null) changes.spotType = spotType.trim();
   if (endTime !== null) changes.endsAt = parseAuctionEndTime(endTime);
-  if (burnPercentage !== null) changes.burnPercentage = burnPercentage;
   if (image !== null) changes.imageUrl = validateImageUrl(image);
   if (rules !== null) changes.rules = rules.trim().toLowerCase() === "none" ? null : rules.trim();
 
@@ -294,7 +285,7 @@ async function handleAuctionSubcommand(
 ) {
   await requireServer(interaction, guildId);
   const subcommand = interaction.options.getSubcommand();
-  if (!["create", "edit", "end", "cancel", "treasury"].includes(subcommand)) {
+  if (!["create", "edit", "end", "cancel"].includes(subcommand)) {
     throw new AuctionError("This auction command has been removed. Winners are announced automatically.");
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -307,17 +298,6 @@ async function handleAuctionSubcommand(
     await editAuctionFromCommand(interaction, client, guildId);
     return;
   }
-  if (subcommand === "treasury") {
-    const [balance, history] = await Promise.all([
-      getTreasuryBalance(guildId),
-      getTreasuryHistory(guildId),
-    ]);
-    await interaction.editReply({
-      embeds: [buildTreasuryMessage(balance, history)],
-    });
-    return;
-  }
-
   const auctionId = auctionIdFromInteraction(interaction);
   if (subcommand === "end") {
     const result = await settleAuction(guildId, auctionId, true);
@@ -327,7 +307,7 @@ async function handleAuctionSubcommand(
     }
     await updateAuctionMessage(client, guildId, auctionId);
     await interaction.editReply(
-      `Auction **#${auctionId}** ended. ${result.winners.length} winner(s) were settled at ${result.auction.burnPercentage}% burn and ${result.auction.treasuryPercentage}% Treasury.`,
+      `Auction **#${auctionId}** ended. ${result.winners.length} winner(s) were settled.`,
     );
     return;
   }
@@ -526,11 +506,7 @@ export async function handleAuctionButton(
     const auction = await getAuction(guildId, auctionId);
     if (!auction) throw new AuctionError("Auction was not found.");
     if (action === "cancel") {
-      const bid = await cancelAuctionBid(guildId, auctionId, interaction.user.id);
-      await updateAuctionMessage(client, guildId, auctionId);
-      await interaction.editReply(
-        `Your ${bid.amount.toLocaleString()} Alpha$ bid was cancelled and returned to your balance.`,
-      );
+      await interaction.editReply("Bids cannot be cancelled after placement. Staff may cancel the auction and refund all held bids.");
       return;
     }
     if (action === "mine") {
@@ -543,7 +519,7 @@ export async function handleAuctionButton(
           bid.status === "active"
             ? "reserved while the auction is active"
             : bid.status === "won"
-              ? "won; settled according to the auction's burn/Treasury split"
+              ? "won and settled"
               : bid.status === "lost"
                 ? "refunded after the auction ended"
                 : "cancelled and refunded";
@@ -644,7 +620,7 @@ export async function handleAuctionModal(
       logger.warn({ err: error, auctionId }, "Bid committed; public auction message refresh failed.");
     }
     await interaction.editReply({
-      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid was saved for auction #${auctionId}; your bid is reserved. Use **Cancel Bid** to withdraw it before the auction ends.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
+      content: `Your **${bid.amount.toLocaleString()} Alpha$** bid was saved for auction #${auctionId}; your bid is reserved.${refreshFailed ? " The public auction message could not refresh; your saved bid remains valid." : ""}`,
     });
   } catch (error) {
     if (committedBid) {
@@ -743,3 +719,4 @@ export function startAuctionMaintenance(
 }
 
 export const auctionMaintenanceIntervalMs = 30 * 60 * 1000;
+

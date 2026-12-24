@@ -40,7 +40,7 @@ export function parseAuctionEndTime(
 
 export function splitWinningBid(
   amount: number,
-  burnPercentage = 40,
+  burnPercentage = 0,
 ): WinningBidSplit {
   if (!Number.isInteger(amount) || amount < 0) {
     throw new Error("Winning bid must be a non-negative whole Alpha$ amount.");
@@ -56,3 +56,4 @@ export function splitWinningBid(
   const burned = Math.floor((amount * burnPercentage) / 100);
   return { burned, treasury: amount - burned };
 }
+

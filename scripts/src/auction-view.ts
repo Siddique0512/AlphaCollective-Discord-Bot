@@ -10,7 +10,6 @@ import type {
   AlphaTreasuryTransaction,
 } from "@workspace/db";
 import { embedBorderColor } from "./embed-theme";
-import { splitWinningBid } from "./auction-domain";
 import { savedAuctionImageUrl } from "./auction-image";
 
 export const auctionButtonPrefix = "alpha-auction";
@@ -31,11 +30,6 @@ function auctionButtons(auction: AlphaAuction) {
       .setCustomId(`${auctionButtonPrefix}:bid:${auction.id}`)
       .setLabel("Bid")
       .setStyle(ButtonStyle.Success)
-      .setDisabled(!active),
-    new ButtonBuilder()
-      .setCustomId(`${auctionButtonPrefix}:cancel:${auction.id}`)
-      .setLabel("Cancel Bid")
-      .setStyle(ButtonStyle.Danger)
       .setDisabled(!active),
     new ButtonBuilder()
       .setCustomId(`${auctionButtonPrefix}:mine:${auction.id}`)
@@ -65,10 +59,6 @@ export function buildAuctionMessage(
     topBids.length > 0
       ? topBids
           .map((bid, index) => {
-            if (auction.status !== "active") {
-              const split = splitWinningBid(bid.amount, auction.burnPercentage);
-              return `${index + 1}. <@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$** · 🔥 ${split.burned.toLocaleString()} · 🏦 ${split.treasury.toLocaleString()}`;
-            }
             return `${index + 1}. <@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$**`;
           })
           .join("\n")
@@ -104,11 +94,6 @@ export function buildAuctionMessage(
       {
         name: "Entries",
         value: `${entryCount}`,
-        inline: true,
-      },
-      {
-        name: "Winning Bid Split",
-        value: `**${auction.burnPercentage}% burned** · **${auction.treasuryPercentage}% to Treasury**\nBurn rounds down to a whole Alpha$; any remainder goes to Treasury.`,
         inline: true,
       },
       {
@@ -200,12 +185,6 @@ export function buildEntriesMessage(
           ),
         ]
       : [];
-  if (staff && auction.status === "completed") {
-    components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`${auctionButtonPrefix}:staff-results:${auction.id}`)
-        .setLabel("Staff Results / Wallets").setStyle(ButtonStyle.Secondary),
-    ));
-  }
   return { embeds: [embed], components, allowedMentions: { parse: [] as const } };
 }
 
@@ -222,7 +201,6 @@ export function buildAuctionWinnerPages(auction: AlphaAuction, bids: AuctionBidD
         : "This auction ended with no winning bids."}`)
       .addFields(
         { name: "Spot Type", value: auction.spotType, inline: true },
-        { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury`, inline: true },
       )
       .setFooter({ text: `AlphaCollective · Auction #${auction.id} · Page ${page + 1}/${count}` });
     const image = savedAuctionImageUrl(auction.imageUrl);
@@ -267,8 +245,7 @@ export function buildWinningBidDetails(auction: AlphaAuction, bid: AuctionBidDis
   const embed = new EmbedBuilder().setColor(embedBorderColor)
     .setTitle("Your Winning Bid")
     .setDescription(`**${escapeMarkdown(auction.title)}**\n<@${bid.userId}> — **${bid.amount.toLocaleString()} Alpha$**`)
-    .addFields({ name: "Spot Type", value: auction.spotType },
-      { name: "Settlement", value: `${auction.burnPercentage}% burned · ${auction.treasuryPercentage}% Treasury` })
+    .addFields({ name: "Spot Type", value: auction.spotType })
     .setFooter({ text: `AlphaCollective · Auction #${auction.id}` });
   const image = savedAuctionImageUrl(auction.imageUrl);
   if (image) embed.setImage(image);
@@ -296,7 +273,7 @@ export function buildTreasuryMessage(
         .slice(0, 4)
         .map(
           (transaction) =>
-            `#${transaction.auctionId} · ${escapeMarkdown(transaction.auctionTitle.slice(0, 24))} — +${transaction.treasuryAmount.toLocaleString()} Alpha$ (bid ${transaction.winningBid.toLocaleString()}, burn ${transaction.burned.toLocaleString()}) · <t:${Math.floor(transaction.createdAt.getTime() / 1000)}:R>`,
+            `#${transaction.auctionId} · ${escapeMarkdown(transaction.auctionTitle.slice(0, 24))} — +${transaction.treasuryAmount.toLocaleString()} Alpha$ (bid ${transaction.winningBid.toLocaleString()}) · <t:${Math.floor(transaction.createdAt.getTime() / 1000)}:R>`,
         )
         .join("\n"),
     });
@@ -309,3 +286,4 @@ export function buildTreasuryMessage(
 
   return embed;
 }
+

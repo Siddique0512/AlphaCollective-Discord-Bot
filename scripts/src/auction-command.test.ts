@@ -10,11 +10,11 @@ test("auction management preserves needed tools and removes list/result/results"
   assert.equal(command.default_member_permissions, String(PermissionFlagsBits.ManageGuild));
   assert.deepEqual(
     subcommands.map((subcommand) => subcommand.name),
-    ["create", "edit", "end", "cancel", "treasury"],
+    ["create", "edit", "end", "cancel"],
   );
 });
 
-test("create collects all per-auction details and defaults the burn rate to 40%", () => {
+test("create collects auction details without a burn option", () => {
   const command = auctionCommand().toJSON();
   const create = command.options?.find((subcommand) => subcommand.name === "create");
   const edit = command.options?.find((subcommand) => subcommand.name === "edit");
@@ -30,12 +30,12 @@ test("create collects all per-auction details and defaults the burn rate to 40%"
       "spots",
       "spot_type",
       "end_time",
-      "burn_percentage",
       "image",
       "rules",
     ],
   );
   assert.equal(options.some((option) => /minimum.?bid|minimum.?increment/i.test(option.name)), false);
   assert.equal(editOptions.some((option) => /minimum.?bid|minimum.?increment/i.test(option.name)), false);
-  assert.equal(options.find((option) => option.name === "burn_percentage")?.required, false);
+  assert.equal(editOptions.some((option) => option.name === "burn_percentage"), false);
 });
+

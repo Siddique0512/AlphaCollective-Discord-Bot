@@ -49,14 +49,6 @@ function addCreateFields(subcommand: SlashCommandSubcommandBuilder) {
         .setMaxLength(100)
         .setRequired(true),
     )
-    .addIntegerOption((option) =>
-      option
-        .setName("burn_percentage")
-        .setDescription("Winning-bid percentage to burn (default 40%; remainder to Treasury)")
-        .setMinValue(0)
-        .setMaxValue(100)
-        .setRequired(false),
-    )
     .addStringOption((option) =>
       option
         .setName("image")
@@ -116,13 +108,6 @@ function addEditFields(subcommand: SlashCommandSubcommandBuilder) {
         .setDescription("New duration or ISO date-time with timezone")
         .setMaxLength(100),
     )
-    .addIntegerOption((option) =>
-      option
-        .setName("burn_percentage")
-        .setDescription("New burn percentage; the remainder goes to Treasury")
-        .setMinValue(0)
-        .setMaxValue(100),
-    )
     .addStringOption((option) =>
       option
         .setName("image")
@@ -179,10 +164,6 @@ export function auctionCommand() {
             .setMinValue(1)
             .setRequired(true),
         ),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("treasury")
-        .setDescription("View AlphaCollective Treasury balance and recent credits"),
     );
 }
+

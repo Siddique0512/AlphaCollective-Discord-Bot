@@ -77,13 +77,10 @@ test("active and completed auction embeds never display legacy minimum values", 
   }
 });
 
-test("private internal results are offered only in a staff entries view after completion", () => {
+test("entries view omits the staff results button", () => {
   const closed = { ...auction, status: "completed" };
   assert.equal(buildEntriesMessage(closed, [], 0, "owner", false).components.length, 0);
-  const row = buildEntriesMessage(closed, [], 0, "owner", true).components[0];
-  assert.ok(row);
-  const button = row.components[0]!.toJSON();
-  assert.ok("custom_id" in button);
-  assert.equal(button.custom_id, "alpha-auction:staff-results:7");
+  assert.equal(buildEntriesMessage(closed, [], 0, "owner", true).components.length, 0);
   assert.equal(buildEntriesMessage(auction, [], 0, "owner", true).components.length, 0);
 });
+

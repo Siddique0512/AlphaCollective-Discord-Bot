@@ -57,18 +57,13 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       channelId: "test-channel",
     });
     auctionId = auction.id;
-    assert.equal(auction.burnPercentage, 40);
-    assert.equal(auction.treasuryPercentage, 60);
+    assert.equal(auction.burnPercentage, 0);
+    assert.equal(auction.treasuryPercentage, 100);
     const editedAuction = await editAuction(guildId, auction.id, {
       title: "Edited test auction",
     });
     assert.equal(editedAuction.title, "Edited test auction");
-    const customSplit = await editAuction(guildId, auction.id, {
-      burnPercentage: 35,
-    });
-    assert.equal(customSplit.burnPercentage, 35);
-    assert.equal(customSplit.treasuryPercentage, 65);
-    await editAuction(guildId, auction.id, { burnPercentage: 40 });
+    await assert.rejects(editAuction(guildId, auction.id, { burnPercentage: 35 }), /no longer supported/);
 
     await placeAuctionBid(guildId, auction.id, winnerId, 1);
     await placeAuctionBid(guildId, auction.id, loserId, 2);
@@ -78,12 +73,11 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       /enough available Alpha\$/,
     );
 
-    const cancelledBid = await cancelAuctionBid(
+    await assert.rejects(cancelAuctionBid(
       guildId,
       auction.id,
       cancellerId,
-    );
-    assert.equal(cancelledBid.amount, 3);
+    ), /cannot be cancelled/);
     await placeAuctionBid(guildId, auction.id, winnerId, 160);
 
     const beforeSettlement = await db
@@ -92,7 +86,7 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
       .where(eq(alphaBalancesTable.guildId, guildId));
     assert.equal(beforeSettlement.find((row) => row.userId === winnerId)?.balance, 340);
     assert.equal(beforeSettlement.find((row) => row.userId === loserId)?.balance, 498);
-    assert.equal(beforeSettlement.find((row) => row.userId === cancellerId)?.balance, 500);
+    assert.equal(beforeSettlement.find((row) => row.userId === cancellerId)?.balance, 497);
 
     const scheduledEnd = new Date(Date.now() - 1_000);
     await db
@@ -122,8 +116,7 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     const winnersField = resultsEmbed.data.fields?.find(
       (field) => field.name === "Final Winners",
     );
-    assert.match(winnersField?.value ?? "", /🔥 64/);
-    assert.match(winnersField?.value ?? "", /🏦 96/);
+    assert.doesNotMatch(winnersField?.value ?? "", /burn|🔥|🏦/i);
     assert.match(winnersField?.value ?? "", /<@winner-test-user>/);
 
     const afterSettlement = await db
@@ -133,17 +126,17 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     assert.equal(afterSettlement.find((row) => row.userId === winnerId)?.balance, 340);
     assert.equal(afterSettlement.find((row) => row.userId === loserId)?.balance, 500);
     assert.equal(afterSettlement.find((row) => row.userId === cancellerId)?.balance, 500);
-    assert.equal(await getTreasuryBalance(guildId), 96);
+    assert.equal(await getTreasuryBalance(guildId), 160);
 
     const history = await getTreasuryHistory(guildId);
     assert.equal(history.length, 1);
     assert.equal(history[0]?.winningBid, 160);
-    assert.equal(history[0]?.burned, 64);
-    assert.equal(history[0]?.treasuryAmount, 96);
+    assert.equal(history[0]?.burned, 0);
+    assert.equal(history[0]?.treasuryAmount, 160);
 
     const repeatedSettlement = await settleAuction(guildId, auction.id, true);
     assert.equal(repeatedSettlement.settled, false);
-    assert.equal(await getTreasuryBalance(guildId), 96);
+    assert.equal(await getTreasuryBalance(guildId), 160);
 
     const cancelledAuction = await createAuction({
       guildId,
@@ -202,7 +195,7 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
 
     await assert.rejects(
       cancelAuctionBid(guildId, expiredAuction.id, winnerId),
-      /reached its end time/,
+      /cannot be cancelled/,
     );
     const [expiredBidderBalance] = await db
       .select({ balance: alphaBalancesTable.balance })
@@ -243,3 +236,4 @@ test("auction workflow reserves bids, refunds losers, and settles winners once",
     await pool.end();
   }
 });
+

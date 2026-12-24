@@ -128,7 +128,9 @@ export async function createAuction(input: CreateAuctionInput) {
   if (input.spots > 100) {
     throw new AuctionError("Spots cannot be greater than 100.");
   }
-  assertBurnPercentage(input.burnPercentage ?? 40);
+  if (input.burnPercentage !== undefined && input.burnPercentage !== 0) {
+    throw new AuctionError("Auction burns are no longer supported.");
+  }
   if (!Number.isFinite(input.endsAt.getTime()) || input.endsAt.getTime() <= Date.now()) {
     throw new AuctionError("Auction end time must be in the future.");
   }
@@ -143,7 +145,7 @@ export async function createAuction(input: CreateAuctionInput) {
     );
   }
 
-  const burnPercentage = input.burnPercentage ?? 40;
+  const burnPercentage = 0;
   const [auction] = await db
     .insert(alphaAuctionsTable)
     .values({
@@ -390,58 +392,12 @@ export async function placeAuctionBid(
 }
 
 export async function cancelAuctionBid(
-  guildId: string,
-  auctionId: number,
-  userId: string,
-  database: Pick<typeof db, "transaction"> = db,
-) {
-  return database.transaction(async (tx) => {
-    const [auction] = await tx
-      .select()
-      .from(alphaAuctionsTable)
-      .where(
-        and(
-          eq(alphaAuctionsTable.guildId, guildId),
-          eq(alphaAuctionsTable.id, auctionId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!auction) throw new AuctionError("Auction was not found.");
-    if (auction.status !== "active") {
-      throw new AuctionError("Bids can only be cancelled while the auction is active.");
-    }
-    if (auction.endsAt.getTime() <= Date.now()) {
-      throw new AuctionError("This auction has reached its end time; bids can no longer be cancelled.");
-    }
-
-    const [bid] = await tx
-      .select(auctionBidCoreColumns)
-      .from(alphaAuctionBidsTable)
-      .where(
-        and(
-          eq(alphaAuctionBidsTable.auctionId, auctionId),
-          eq(alphaAuctionBidsTable.userId, userId),
-          eq(alphaAuctionBidsTable.status, "active"),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!bid) throw new AuctionError("You do not have an active bid to cancel.");
-
-    await addBalance(tx, guildId, userId, bid.amount);
-    await tx
-      .update(alphaAuctionBidsTable)
-      .set({ status: "cancelled", settledAt: new Date(), updatedAt: new Date() })
-      .where(eq(alphaAuctionBidsTable.id, bid.id));
-    await tx.insert(alphaAuctionBidEventsTable).values({
-      auctionId,
-      userId,
-      action: "cancelled",
-      amount: bid.amount,
-    });
-    return asCoreAuctionBid(bid);
-  });
+  _guildId: string,
+  _auctionId: number,
+  _userId: string,
+  _database: Pick<typeof db, "transaction"> = db,
+): Promise<never> {
+  throw new AuctionError("Bids cannot be cancelled after placement. Staff may cancel the auction and refund all held bids.");
 }
 
 export async function editAuction(
@@ -478,8 +434,8 @@ export async function editAuction(
     if (changes.spots !== undefined && changes.spots > 100) {
       throw new AuctionError("Spots cannot be greater than 100.");
     }
-    if (changes.burnPercentage !== undefined) {
-      assertBurnPercentage(changes.burnPercentage);
+    if (changes.burnPercentage !== undefined && changes.burnPercentage !== 0) {
+      throw new AuctionError("Auction burns are no longer supported.");
     }
     for (const [label, value] of [
       ["Title", changes.title],
@@ -554,7 +510,7 @@ export async function settleAuction(
 
     for (const [index, bid] of bids.entries()) {
       if (index < auction.spots) {
-        const split = splitWinningBid(bid.amount, auction.burnPercentage);
+        const split = splitWinningBid(bid.amount, 0);
         const [treasury] = await tx
           .insert(alphaTreasuriesTable)
           .values({ guildId, balance: split.treasury })
@@ -753,3 +709,4 @@ export async function getNextOpenAuctionDeadline(
     .limit(1);
   return auction?.endsAt;
 }
+

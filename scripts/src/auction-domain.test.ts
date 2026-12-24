@@ -23,9 +23,10 @@ test("auction deadlines reject missing timezones and deadlines under one minute"
 });
 
 test("winning-bid splits use floor rounding and preserve the exact total", () => {
-  assert.deepEqual(splitWinningBid(200), { burned: 80, treasury: 120 });
-  assert.deepEqual(splitWinningBid(101), { burned: 40, treasury: 61 });
+  assert.deepEqual(splitWinningBid(200), { burned: 0, treasury: 200 });
+  assert.deepEqual(splitWinningBid(101), { burned: 0, treasury: 101 });
   assert.deepEqual(splitWinningBid(1), { burned: 0, treasury: 1 });
   assert.deepEqual(splitWinningBid(199, 100), { burned: 199, treasury: 0 });
   assert.deepEqual(splitWinningBid(199, 0), { burned: 0, treasury: 199 });
 });
+
