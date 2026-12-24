@@ -80,6 +80,15 @@ export async function registerRaidCommand(
   }
 }
 
+const raidCitizenRoleId = "1566191312984739980";
+
+export function newRaidMention() {
+  return {
+    content: `<@&${raidCitizenRoleId}>`,
+    allowedMentions: { parse: [], roles: [raidCitizenRoleId] },
+  };
+}
+
 async function refreshRaidAnnouncement(
   client: Client,
   guildId: string,
@@ -370,7 +379,10 @@ export async function handleRaidCommand(
         ),
       });
       try {
-        const message = await targetChannel.send(await buildRaidAnnouncement(raid));
+        const message = await targetChannel.send({
+          ...await buildRaidAnnouncement(raid),
+          ...newRaidMention(),
+        });
         await setRaidPublishedMessage(
           guildId,
           raid.id,

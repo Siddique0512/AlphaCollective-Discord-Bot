@@ -16,6 +16,7 @@ import { raidCommand } from "./raid-command";
 import { PermissionFlagsBits, PermissionsBitField } from "discord.js";
 import type { Guild } from "discord.js";
 import {
+  newRaidMention,
   assignApprovedRaidRole,
   hasRaidModerationPermissions,
   validateAssignableRaidRole,
@@ -638,4 +639,11 @@ test("public raid cards keep the X link, task order and verification action", ()
   const closed = buildActiveRaidsMessage([{ ...raid, endsAt: new Date(0) }]);
   assert.equal(closed.components[0]!.toJSON().components[0]!.disabled, true);
   assert.match(closed.embeds[0]!.toJSON().footer!.text, /closed/);
+});
+
+test("new raids ping only Citizens", () => {
+  assert.deepEqual(newRaidMention(), {
+    content: "<@&1566191312984739980>",
+    allowedMentions: { parse: [], roles: ["1566191312984739980"] },
+  });
 });
