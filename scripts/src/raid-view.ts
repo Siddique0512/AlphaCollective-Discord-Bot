@@ -257,16 +257,16 @@ export function buildSubmissionReceipt(
   raid: AlphaRaid,
 ) {
   return new EmbedBuilder()
-    .setColor(embedBorderColor)
-    .setTitle("Proof Submitted")
+    .setColor(0x32c69b)
+    .setTitle(`Proof Submitted · Raid #${raid.id}`)
     .setDescription(
-      `Submission **#${submission.id}** for Raid **#${raid.id}** is **Pending** staff review.\n\n${[
+      `**Pending review** · Submission #${submission.id}\n\n${[
         submission.proofUrl ? `[View your comment](${submission.proofUrl})` : null,
         submission.repostUrl ? `[View your repost](${submission.repostUrl})` : null,
         submission.likeProof ? `X account: ${submission.likeProof}` : null,
-      ].filter(Boolean).join("\n")}\nEstimated reward: **${raid.reward.toLocaleString()} Alpha$**`,
+      ].filter(Boolean).join("\n")}`,
     )
-    .setFooter({ text: "Staff will review your proof. You will receive a private update." });
+    .setFooter({ text: "Staff will review your proof and send a private update." });
 }
 
 export function buildRaidApprovalDm(amount: number, balance: number) {
