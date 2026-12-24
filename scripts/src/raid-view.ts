@@ -21,14 +21,15 @@ function isRaidOpen(raid: AlphaRaid) {
 }
 
 const actions = {
-  LIKE: { icon: "❤️", label: "Like", task: "Like the post", intent: "like?tweet_id=" },
-  COMMENT: { icon: "💬", label: "Reply", task: "Leave a comment", intent: "tweet?in_reply_to=" },
-  REPOST: { icon: "🔁", label: "Repost", task: "Repost on X", intent: "retweet?tweet_id=" },
+  LIKE: { icon: "❤️", label: "Like", intent: "like?tweet_id=" },
+  REPOST: { icon: "🔁", label: "Repost", intent: "retweet?tweet_id=" },
+  COMMENT: { icon: "💬", label: "Comment", intent: "tweet?in_reply_to=" },
 };
 
 function raidActions(raid: AlphaRaid) {
-  return raid.task.split("+")
-    .filter((task): task is keyof typeof actions => Object.hasOwn(actions, task))
+  const selected = new Set(raid.task.split("+"));
+  return (["LIKE", "REPOST", "COMMENT"] as const)
+    .filter(task => selected.has(task))
     .map(task => actions[task]);
 }
 
@@ -38,7 +39,7 @@ export function buildRaidEmbed(raid: AlphaRaid) {
   const handle = raid.postUrl.match(/\/(\w{1,15})\/status\//i)?.[1];
   const link = handle && handle !== "i" ? `View @${handle} on X ↗` : "View post on X ↗";
   const amount = (value: number) => value.toLocaleString("en-US");
-  return new EmbedBuilder()
+  const embed = new EmbedBuilder()
     .setColor(open ? 0x32c69b : 0x697280)
     .setAuthor({ name: `AlphaCollective   •   Raid #${raid.id}   /   ${open ? "LIVE" : "ENDED"}` })
     .setTitle(link)
@@ -47,15 +48,16 @@ export function buildRaidEmbed(raid: AlphaRaid) {
       `🪙  **${amount(raid.reward)} Alpha$** per approved member`,
       "",
       "**Tasks**",
-      ...raidActions(raid).map(action => `${action.icon}  ${action.task}`),
+      ...raidActions(raid).map(action => `${action.icon}  ${action.label}`),
       "",
       `⏱️  **${open ? "Ends" : "Ended"}** <t:${deadline}:R>  ·  <t:${deadline}:f>`,
     ].join("\n"))
     .addFields(
       { name: "Reward pool", value: `**${amount(raid.remainingPool)}** of ${amount(raid.totalPool)} Alpha$ remaining` },
-      ...(raid.assignRoleId ? [{ name: "Approval role", value: "Assigned after approval." }] : []),
-    )
-    .setFooter({ text: open ? "Complete the tasks on X, then select Verify to submit proof." : "Submissions are closed." });
+      ...(raid.assignRoleId ? [{ name: "Approval role", value: `<@&${raid.assignRoleId}>` }] : []),
+    );
+  if (!open) embed.setFooter({ text: "Submissions are closed." });
+  return embed;
 }
 
 export async function buildRaidAnnouncement(raid: AlphaRaid) {

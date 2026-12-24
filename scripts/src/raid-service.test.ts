@@ -625,14 +625,19 @@ test("public raid cards keep the X link, task order and verification action", ()
   const card = active.embeds[0]!.toJSON();
   assert.equal(card.url, raid.postUrl);
   assert.match(card.title!, /@brand/);
-  assert.match(card.description!, /Like the post.*Leave a comment.*Repost on X/s);
+  assert.match(card.description!, /❤️  Like.*🔁  Repost.*💬  Comment/s);
+  assert.equal(card.fields?.some(field => field.name === "Approval role"), false);
+  assert.equal(card.footer, undefined);
+  const withRole = buildActiveRaidsMessage([{ ...raid, assignRoleId: "123456789012345678" }]).embeds[0]!.toJSON();
+  assert.equal(withRole.fields?.find(field => field.name === "Approval role")?.value, "<@&123456789012345678>");
   assert.match(card.fields![0]!.value, /9,800.*10,000/);
   const buttons = active.components[0]!.toJSON().components;
   assert.deepEqual(buttons.slice(0, -1).map(b => "url" in b && b.url), [
     "https://twitter.com/intent/like?tweet_id=12345",
-    "https://twitter.com/intent/tweet?in_reply_to=12345",
     "https://twitter.com/intent/retweet?tweet_id=12345",
+    "https://twitter.com/intent/tweet?in_reply_to=12345",
   ]);
+  assert.deepEqual(buttons.slice(0, -1).map(b => "label" in b && b.label), ["Like", "Repost", "Comment"]);
   const button = buttons.at(-1)!;
   assert.equal("custom_id" in button && button.custom_id, "alpha-raid:verify:111");
   assert.equal(button.disabled, false);
@@ -647,3 +652,4 @@ test("new raids ping only Citizens", () => {
     allowedMentions: { parse: [], roles: ["1566191312984739980"] },
   });
 });
+
