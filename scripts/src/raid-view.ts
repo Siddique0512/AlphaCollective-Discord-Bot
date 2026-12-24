@@ -1,3 +1,4 @@
+import { raidPostPreview } from "./raid-post-preview";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -19,47 +20,49 @@ function isRaidOpen(raid: AlphaRaid) {
   return raid.status === "active" && raid.endsAt.getTime() > Date.now();
 }
 
-export function buildRaidEmbed(raid: AlphaRaid) {
-  const isOpen = isRaidOpen(raid);
-  const deadline = Math.floor(raid.endsAt.getTime() / 1000);
-  const handle = raid.postUrl.match(/\/([a-z0-9_]{1,15})\/status\//i)?.[1];
-  const post = handle && handle.toLowerCase() !== "i" ? `@${handle}'s post` : "post";
-  const taskLabels: Record<string, string> = {
-    LIKE: "Like the post",
-    COMMENT: "Leave a comment",
-    REPOST: "Repost on X",
-  };
-  const tasks = raid.task.split("+").map(task => `▸  ${taskLabels[task] ?? task}`);
-  const reward = raid.reward.toLocaleString("en-US");
-  const remaining = raid.remainingPool.toLocaleString("en-US");
-  const total = raid.totalPool.toLocaleString("en-US");
+const actions = {
+  LIKE: { icon: "❤️", label: "Like", task: "Like the post", intent: "like?tweet_id=" },
+  COMMENT: { icon: "💬", label: "Reply", task: "Leave a comment", intent: "tweet?in_reply_to=" },
+  REPOST: { icon: "🔁", label: "Repost", task: "Repost on X", intent: "retweet?tweet_id=" },
+};
 
+function raidActions(raid: AlphaRaid) {
+  return raid.task.split("+")
+    .filter((task): task is keyof typeof actions => Object.hasOwn(actions, task))
+    .map(task => actions[task]);
+}
+
+export function buildRaidEmbed(raid: AlphaRaid) {
+  const open = isRaidOpen(raid);
+  const deadline = Math.floor(raid.endsAt.getTime() / 1000);
+  const handle = raid.postUrl.match(/\/(\w{1,15})\/status\//i)?.[1];
+  const link = handle && handle !== "i" ? `View @${handle} on X ↗` : "View post on X ↗";
+  const amount = (value: number) => value.toLocaleString("en-US");
   return new EmbedBuilder()
-    .setColor(isOpen ? 0x32c69b : 0x697280)
-    .setAuthor({ name: `AlphaCollective   /   Raid #${raid.id}   ·   ${isOpen ? "LIVE" : "ENDED"}` })
-    .setTitle(`View ${post} on X ↗`)
+    .setColor(open ? 0x32c69b : 0x697280)
+    .setAuthor({ name: `AlphaCollective   •   Raid #${raid.id}   /   ${open ? "LIVE" : "ENDED"}` })
+    .setTitle(link)
     .setURL(raid.postUrl)
     .setDescription([
-      `**${reward} Alpha$** per approved member`,
+      `🪙  **${amount(raid.reward)} Alpha$** per approved member`,
       "",
       "**Tasks**",
-      ...tasks,
+      ...raidActions(raid).map(action => `${action.icon}  ${action.task}`),
+      "",
+      `⏱️  **${open ? "Ends" : "Ended"}** <t:${deadline}:R>  ·  <t:${deadline}:f>`,
     ].join("\n"))
     .addFields(
-      { name: "Reward pool", value: `**${remaining}** of ${total} Alpha$ remaining` },
-      {
-        name: isOpen ? "Ends" : "Ended",
-        value: `<t:${deadline}:R>  ·  <t:${deadline}:f>`,
-      },
-      ...(raid.assignRoleId
-        ? [{ name: "Approval role", value: "Assigned after approval." }]
-        : []),
+      { name: "Reward pool", value: `**${amount(raid.remainingPool)}** of ${amount(raid.totalPool)} Alpha$ remaining` },
+      ...(raid.assignRoleId ? [{ name: "Approval role", value: "Assigned after approval." }] : []),
     )
-    .setFooter({
-      text: isOpen
-        ? "Complete every task, then select Verify Completion to submit proof."
-        : "Submissions are closed.",
-    });
+    .setFooter({ text: open ? "Complete the tasks on X, then select Verify Completion to submit proof." : "Submissions are closed." });
+}
+
+export async function buildRaidAnnouncement(raid: AlphaRaid) {
+  const preview = await raidPostPreview(raid.postUrl);
+  const message = buildActiveRaidsMessage([raid]);
+  if (preview) return { ...message, embeds: [...message.embeds, preview] };
+  return message;
 }
 
 export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
@@ -72,7 +75,14 @@ export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
   }
   const rows = raids.map((raid) => {
     const open = isRaidOpen(raid);
+    const postId = raid.postId ?? raid.postUrl.split("/").pop();
+    const links = open ? raidActions(raid).map(action => new ButtonBuilder()
+      .setStyle(ButtonStyle.Link)
+      .setLabel(action.label)
+      .setEmoji(action.icon)
+      .setURL(`https://twitter.com/intent/${action.intent}${postId}`)) : [];
     return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      ...links,
       new ButtonBuilder()
         .setCustomId(`${raidButtonPrefix}:verify:${raid.id}`)
         .setLabel(open ? "Verify Completion" : "Raid Closed")

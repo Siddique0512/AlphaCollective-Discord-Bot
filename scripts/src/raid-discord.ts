@@ -37,7 +37,7 @@ import {
 } from "./raid-service";
 import { startDeadlineMaintenance } from "./deadline-maintenance";
 import {
-  buildActiveRaidsMessage,
+  buildRaidAnnouncement,
   buildProofPrompt,
   buildRaidEmbed,
   buildRaidApprovalDm,
@@ -96,7 +96,7 @@ async function refreshRaidAnnouncement(
       logger.warn({ guildId, raidId }, "Raid announcement message is missing.");
       return;
     }
-    await message.edit(buildActiveRaidsMessage([raid]));
+    await message.edit(await buildRaidAnnouncement(raid));
   } catch (error) {
     logger.warn({ err: error, guildId, raidId }, "Could not refresh raid announcement.");
   }
@@ -370,7 +370,7 @@ export async function handleRaidCommand(
         ),
       });
       try {
-        const message = await targetChannel.send(buildActiveRaidsMessage([raid]));
+        const message = await targetChannel.send(await buildRaidAnnouncement(raid));
         await setRaidPublishedMessage(
           guildId,
           raid.id,

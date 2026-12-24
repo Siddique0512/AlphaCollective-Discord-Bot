@@ -485,7 +485,7 @@ test("each raid has isolated entries and entry views paginate without crossing r
       publicRaids.components.map((row) =>
         row
           .toJSON()
-          .components.map((button) =>
+          .components.filter(button => "custom_id" in button).map((button) =>
             "custom_id" in button ? button.custom_id : undefined,
           ),
       ),
@@ -626,7 +626,13 @@ test("public raid cards keep the X link, task order and verification action", ()
   assert.match(card.title!, /@brand/);
   assert.match(card.description!, /Like the post.*Leave a comment.*Repost on X/s);
   assert.match(card.fields![0]!.value, /9,800.*10,000/);
-  const button = active.components[0]!.toJSON().components[0]!;
+  const buttons = active.components[0]!.toJSON().components;
+  assert.deepEqual(buttons.slice(0, -1).map(b => "url" in b && b.url), [
+    "https://twitter.com/intent/like?tweet_id=12345",
+    "https://twitter.com/intent/tweet?in_reply_to=12345",
+    "https://twitter.com/intent/retweet?tweet_id=12345",
+  ]);
+  const button = buttons.at(-1)!;
   assert.equal("custom_id" in button && button.custom_id, "alpha-raid:verify:111");
   assert.equal(button.disabled, false);
   const closed = buildActiveRaidsMessage([{ ...raid, endsAt: new Date(0) }]);
