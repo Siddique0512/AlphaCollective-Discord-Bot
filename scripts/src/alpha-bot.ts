@@ -19,6 +19,7 @@ import {
   db,
   pool,
 } from "@workspace/db";
+import { selectMarketplaceSettingsItem, saveMarketplaceSettings } from "./marketplace-settings";
 import {
   buildLeaderboardMessage,
   createLeaderboardMemberLoader,
@@ -888,6 +889,11 @@ async function main() {
       return;
     }
 
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith(`${marketplaceButtonPrefix}:settings:select:`)) {
+      dispatchInteraction(interaction, () => selectMarketplaceSettingsItem(interaction, guildId));
+      return;
+    }
+
     if (
       interaction.isStringSelectMenu() &&
       interaction.customId.startsWith(`${marketplaceButtonPrefix}:remove-select:`)
@@ -909,6 +915,11 @@ async function main() {
           wakeMarketplaceMaintenance();
         }
       });
+      return;
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith(`${marketplaceButtonPrefix}:settings:save:`)) {
+      dispatchInteraction(interaction, () => saveMarketplaceSettings(interaction, client, guildId, logger));
       return;
     }
 

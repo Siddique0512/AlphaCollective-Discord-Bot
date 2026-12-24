@@ -24,6 +24,7 @@ type MarketplaceBuyerWallet = Awaited<
 
 export const marketplaceButtonPrefix = "alpha-marketplace";
 export const marketplaceItemsSelectId = `${marketplaceButtonPrefix}:items`;
+export const marketplaceSettingsButtonId = `${marketplaceButtonPrefix}:settings`;
 export const marketplaceRetryMenuButtonId = `${marketplaceButtonPrefix}:retry-menu`;
 export const marketplaceMenuTitle = "🛒 Marketplace";
 export const marketplaceHistoryPageSize = 5;
@@ -94,7 +95,13 @@ export function buildMarketplaceMenuComponents(
       );
   }
 
-  return [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)];
+  return [
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu),
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(marketplaceSettingsButtonId)
+        .setLabel("Settings").setEmoji("⚙️").setStyle(ButtonStyle.Secondary),
+    ),
+  ];
 }
 
 export function buildMarketplaceMenuMessage(

@@ -72,6 +72,7 @@ import {
   marketplaceRetryMenuButtonId,
 } from "./marketplace-view";
 import { marketplaceCommand } from "./marketplace-command";
+import { openMarketplaceSettings, marketplaceSettingsAction } from "./marketplace-settings";
 import {
   validateAuctionWallet,
   WalletError,
@@ -912,6 +913,11 @@ export async function handleMarketplaceButton(
   }
 
   const [, action, id, networkText] = interaction.customId.split(":");
+  if (action === "settings") {
+    if (!id) await openMarketplaceSettings(interaction, guildId);
+    else await marketplaceSettingsAction(interaction, client, guildId, logger);
+    return;
+  }
   if (action === "retry-menu") {
     await handleMarketplaceRetryMenuButton(interaction, client, guildId, logger);
     return;

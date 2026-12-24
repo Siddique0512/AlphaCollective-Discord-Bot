@@ -349,7 +349,7 @@ test("marketplace menu uses the dark 🛒 Marketplace embed and deduplicated alp
     { ...base, id: 15, name: "Disabled", price: 25, quantity: 5, status: "disabled" },
     { ...base, id: 16, name: "New Drop", price: 40, quantity: 3, status: "active" },
   ])[0]!.toJSON();
-  const select = menuRow.components[0]!;
+  const select = menuRow.components[0]! as Extract<typeof menuRow.components[number], { options: unknown }>;
   assert.equal(select.custom_id, "alpha-marketplace:items");
   assert.equal(select.disabled ?? false, false);
   assert.deepEqual(
@@ -362,7 +362,7 @@ test("marketplace menu uses the dark 🛒 Marketplace embed and deduplicated alp
   );
 
   assert.match(select.options[1]!.description ?? "", /Sold out/);
-  const emptySelect = buildMarketplaceMenuComponents([])[0]!.toJSON().components[0]!;
+  const emptySelect = buildMarketplaceMenuComponents([])[0]!.toJSON().components[0]! as typeof select;
   assert.equal(emptySelect.custom_id, "alpha-marketplace:items");
   assert.equal(emptySelect.disabled, true);
 });
