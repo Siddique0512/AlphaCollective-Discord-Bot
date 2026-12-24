@@ -613,3 +613,23 @@ test("comment and repost proof values persist separately under their raid", asyn
     }
   }
 });
+
+test("public raid cards keep the X link, task order and verification action", () => {
+  const raid = {
+    id: 111, postUrl: "https://x.com/brand/status/12345", task: "LIKE+COMMENT+REPOST",
+    status: "active", endsAt: new Date(Date.now() + 60_000),
+    reward: 50, remainingPool: 9800, totalPool: 10000, assignRoleId: null,
+  } as Parameters<typeof buildActiveRaidsMessage>[0][number];
+  const active = buildActiveRaidsMessage([raid]);
+  const card = active.embeds[0]!.toJSON();
+  assert.equal(card.url, raid.postUrl);
+  assert.match(card.title!, /@brand/);
+  assert.match(card.description!, /Like the post.*Leave a comment.*Repost on X/s);
+  assert.match(card.fields![0]!.value, /9,800.*10,000/);
+  const button = active.components[0]!.toJSON().components[0]!;
+  assert.equal("custom_id" in button && button.custom_id, "alpha-raid:verify:111");
+  assert.equal(button.disabled, false);
+  const closed = buildActiveRaidsMessage([{ ...raid, endsAt: new Date(0) }]);
+  assert.equal(closed.components[0]!.toJSON().components[0]!.disabled, true);
+  assert.match(closed.embeds[0]!.toJSON().footer!.text, /closed/);
+});

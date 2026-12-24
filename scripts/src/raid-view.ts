@@ -15,39 +15,50 @@ import { embedBorderColor } from "./embed-theme";
 
 export const raidButtonPrefix = "alpha-raid";
 
+function isRaidOpen(raid: AlphaRaid) {
+  return raid.status === "active" && raid.endsAt.getTime() > Date.now();
+}
+
 export function buildRaidEmbed(raid: AlphaRaid) {
-  const isOpen = raid.status === "active" && raid.endsAt.getTime() > Date.now();
+  const isOpen = isRaidOpen(raid);
+  const deadline = Math.floor(raid.endsAt.getTime() / 1000);
+  const handle = raid.postUrl.match(/\/([a-z0-9_]{1,15})\/status\//i)?.[1];
+  const post = handle && handle.toLowerCase() !== "i" ? `@${handle}'s post` : "post";
+  const taskLabels: Record<string, string> = {
+    LIKE: "Like the post",
+    COMMENT: "Leave a comment",
+    REPOST: "Repost on X",
+  };
+  const tasks = raid.task.split("+").map(task => `▸  ${taskLabels[task] ?? task}`);
+  const reward = raid.reward.toLocaleString("en-US");
+  const remaining = raid.remainingPool.toLocaleString("en-US");
+  const total = raid.totalPool.toLocaleString("en-US");
+
   return new EmbedBuilder()
-    .setColor(embedBorderColor)
-    .setAuthor({
-      name: `🔥 ALPHACOLLECTIVE RAID — ${isOpen ? "ACTIVE" : "ENDED"}`,
-    })
-    .setTitle(
-      `Raid #${raid.id} · ${raid.task.replaceAll("+", " + ")}${isOpen ? "" : " · ENDED"}`,
-    )
-    .setDescription(`[🔗 View X post](${raid.postUrl})`)
+    .setColor(isOpen ? 0x32c69b : 0x697280)
+    .setAuthor({ name: `AlphaCollective   /   Raid #${raid.id}   ·   ${isOpen ? "LIVE" : "ENDED"}` })
+    .setTitle(`View ${post} on X ↗`)
+    .setURL(raid.postUrl)
+    .setDescription([
+      `**${reward} Alpha$** per approved member`,
+      "",
+      "**Tasks**",
+      ...tasks,
+    ].join("\n"))
     .addFields(
-      { name: "Task", value: raid.task, inline: true },
+      { name: "Reward pool", value: `**${remaining}** of ${total} Alpha$ remaining` },
       {
-        name: "Reward",
-        value: `${raid.reward.toLocaleString()} Alpha$ per approved member`,
-        inline: true,
-      },
-      {
-        name: "Pool",
-        value: `${raid.remainingPool.toLocaleString()} Alpha$ remaining of ${raid.totalPool.toLocaleString()}`,
-        inline: true,
-      },
-      {
-        name: "Deadline",
-        value: `<t:${Math.floor(raid.endsAt.getTime() / 1000)}:R> · <t:${Math.floor(raid.endsAt.getTime() / 1000)}:f>`,
+        name: isOpen ? "Ends" : "Ended",
+        value: `<t:${deadline}:R>  ·  <t:${deadline}:f>`,
       },
       ...(raid.assignRoleId
-        ? [{ name: "Approval Role", value: "Assigned after a member is approved." }]
+        ? [{ name: "Approval role", value: "Assigned after approval." }]
         : []),
     )
     .setFooter({
-      text: "Complete the listed X tasks · Click Verify Completion · Submit the requested proof",
+      text: isOpen
+        ? "Complete every task, then select Verify Completion to submit proof."
+        : "Submissions are closed.",
     });
 }
 
@@ -59,18 +70,17 @@ export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
       components: [],
     };
   }
-  const rows = raids.map((raid) =>
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const rows = raids.map((raid) => {
+    const open = isRaidOpen(raid);
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(`${raidButtonPrefix}:verify:${raid.id}`)
-        .setLabel("Verify Completion")
-        .setEmoji("✅")
-        .setStyle(ButtonStyle.Success)
-        .setDisabled(
-          raid.status !== "active" || raid.endsAt.getTime() <= Date.now(),
-        ),
-    ),
-  );
+        .setLabel(open ? "Verify Completion" : "Raid Closed")
+        .setEmoji(open ? "☑️" : "🔒")
+        .setStyle(open ? ButtonStyle.Success : ButtonStyle.Secondary)
+        .setDisabled(!open),
+    );
+  });
   return {
     embeds: raids.map(buildRaidEmbed),
     components: rows,
