@@ -21,6 +21,7 @@ import {
 } from "@workspace/db";
 import {
   buildLeaderboardMessage,
+  createLeaderboardMemberLoader,
   leaderboardButtonPrefix,
 } from "./alpha-leaderboard-view";
 import {
@@ -94,10 +95,7 @@ import {
   collectWalletPrefix,
   createCollectWalletStore,
   handleCollectWalletButton,
-  handleCollectWalletCommand,
   handleCollectWalletModal,
-  isCollectWalletSubcommand,
-  registerCollectWalletCommand,
   startCollectWalletMaintenance,
 } from "./collect-wallet";
 import { assertCollectWalletEncryptionReady } from "./collect-wallet-crypto";
@@ -388,9 +386,10 @@ async function ensureBalance(userId: string) {
     .values({ guildId, userId, balance: 0 })
     .onConflictDoNothing()}
 
+const guildMembers = createLeaderboardMemberLoader(() => client.guilds.fetch(guildId));
+
 async function seedGuildBalances() {
-  const guild = await client.guilds.fetch(guildId);
-  const members = await guild.members.fetch();
+  const members = await guildMembers();
   const memberIds = [...members.keys()];
 
   for (let offset = 0; offset < memberIds.length; offset += insertBatchSize) {
@@ -462,8 +461,7 @@ async function handleBalanceCommand(
 }
 
 async function leaderboardMessage(ownerId: string, requestedPage: number) {
-  const guild = await client.guilds.fetch(guildId);
-  const members = await guild.members.fetch();
+  const members = await guildMembers();
   const eligibleMemberIds = [...members.values()]
     .filter((member) => !member.user.bot)
     .map((member) => member.id);
@@ -817,27 +815,6 @@ async function main() {
     }
 
     if (
-      interaction.isChatInputCommand() &&
-      interaction.commandName === "collect" &&
-      isCollectWalletSubcommand(interaction.options.getSubcommand(false))
-    ) {
-      dispatchInteraction(interaction, async () => {
-        try {
-          await handleCollectWalletCommand(
-            interaction,
-            client,
-            guildId,
-            createCollectWalletStore(pool),
-            logger,
-          );
-        } finally {
-          wakeCollectWalletMaintenance();
-        }
-      });
-      return;
-    }
-
-    if (
       interaction.isButton() &&
       interaction.customId.startsWith(`${collectWalletPrefix}:`)
     ) {
@@ -1150,9 +1127,16 @@ async function main() {
       }
 
       await buttonInteraction.deferUpdate();
-      await buttonInteraction.editReply(
-        await leaderboardMessage(ownerId, requestedPage),
-      );
+      try {
+        const page = await leaderboardMessage(ownerId, requestedPage);
+        await buttonInteraction.editReply({ ...page, content: null });
+      } catch (error) {
+        logger.error({ err: error, requestedPage }, "Leaderboard page update failed.");
+        await buttonInteraction.followUp({
+          content: "Couldn't load this page. Try again or run /leaderboard.",
+          flags: MessageFlags.Ephemeral,
+        }).catch(() => undefined);
+      }
       })(interaction),
     );
   });
@@ -1213,15 +1197,6 @@ async function main() {
     logger.error(
       { guildId },
       "Could not register /wallets; existing command definitions were preserved.",
-    );
-  }
-  try {
-    await registerCollectWalletCommand(token, clientId, guildId);
-    logger.info({ guildId }, "Registered the /collect wallet command.");
-  } catch (error) {
-    logger.error(
-      { err: error, guildId },
-      "Could not safely register /collect wallet; other commands were preserved.",
     );
   }
   await registerRaidCommand(token, clientId, guildId);

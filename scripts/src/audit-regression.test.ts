@@ -138,7 +138,7 @@ test("raid submission command and legacy button deny unauthorized users before r
   assert.ok(replies.every((reply) => !("embeds" in reply)));
 });
 
-test("authorized moderation staff can review privately through both raid submission aliases", async () => {
+test("authorized moderation staff can review privately through /raid submission", async () => {
   await fixture(async (guildId) => {
     const raid = await createRaid(raidInput(guildId));
     await submitRaidProof({
@@ -148,21 +148,19 @@ test("authorized moderation staff can review privately through both raid submiss
       proofUrl: "https://x.com/reviewer/status/987654321",
     });
     const replies: Array<Record<string, unknown>> = [];
-    for (const subcommand of ["submissions", "submission"]) {
-      const command = {
-        guildId,
-        user: { id: "moderator" },
-        memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
-        options: {
-          getSubcommand: () => subcommand,
-          getInteger: () => raid.id,
-        },
-        async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
-        async editReply(payload: Record<string, unknown>) { replies.push(payload); },
-      };
-      await handleRaidCommand(command as never, guildId, pino({ enabled: false }));
-    }
-    assert.deepEqual(replies.filter((reply) => reply.flags === MessageFlags.Ephemeral).length, 2);
+    const command = {
+      guildId,
+      user: { id: "moderator" },
+      memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageMessages),
+      options: {
+        getSubcommand: () => "submission",
+        getInteger: () => raid.id,
+      },
+      async deferReply(payload: Record<string, unknown>) { replies.push(payload); },
+      async editReply(payload: Record<string, unknown>) { replies.push(payload); },
+    };
+    await handleRaidCommand(command as never, guildId, pino({ enabled: false }));
+    assert.deepEqual(replies.filter((reply) => reply.flags === MessageFlags.Ephemeral).length, 1);
     assert.match(JSON.stringify(replies), /reviewed-member/);
     assert.match(JSON.stringify(replies), /987654321/);
   });

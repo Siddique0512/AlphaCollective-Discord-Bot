@@ -81,8 +81,6 @@ import type { createBotLogger } from "./bot-logging";
 
 type MarketplaceLogger = ReturnType<typeof createBotLogger>;
 
-const marketplaceMenuSyncRetryGuilds = new Set<string>();
-
 export async function registerMarketplaceCommand(
   token: string,
   clientId: string,
@@ -408,6 +406,10 @@ export async function refreshMarketplaceListingsOnStartup(
   }
 }
 
+// A successful expiry changes the database once. Retry a failed Discord edit on
+// later sweeps even when no other listing has reached the seven-day deadline.
+const pendingExpiryRefresh = new Set<string>();
+
 export async function removeExpiredMarketplaceListings(
   client: Pick<Client, "channels"> & { user?: { id?: string } | null },
   guildId: string,
@@ -491,18 +493,15 @@ export async function removeExpiredMarketplaceListings(
     }
   }
 
-  if (
-    dependencies.syncMenu &&
-    (newlyExpired.length > 0 || marketplaceMenuSyncRetryGuilds.has(guildId))
-  ) {
+  if (newlyExpired.length > 0) pendingExpiryRefresh.add(guildId);
+  if (pendingExpiryRefresh.has(guildId) && dependencies.syncMenu) {
     try {
       await dependencies.syncMenu();
-      marketplaceMenuSyncRetryGuilds.delete(guildId);
+      pendingExpiryRefresh.delete(guildId);
     } catch (error) {
-      marketplaceMenuSyncRetryGuilds.add(guildId);
       logger.warn(
         { err: error, guildId },
-        "Expired Marketplace items were retired, but the 🛒 Marketplace menu could not be refreshed.",
+        "Expired Marketplace menu update failed. Retrying on the next sweep.",
       );
     }
   }
@@ -535,17 +534,10 @@ export async function handleMarketplaceCommand(
     await addMarketplaceItem(interaction, client, guildId, logger);
     return;
   }
-  if (group === "remove" && subcommand === "item") {
-    await handleMarketplaceRemoveItemCommand(interaction, guildId);
-    return;
-  }
 
   switch (subcommand) {
     case "setup":
       await setupMarketplace(interaction, client, guildId, logger);
-      return;
-    case "history":
-      await handleMarketplaceHistoryCommand(interaction, guildId);
       return;
     default:
       await interaction.reply({
@@ -1883,6 +1875,9 @@ function chainToNetwork(chain: string): WalletNetwork {
 }
 
 function safeErrorMessage(error: unknown) {
+  if (getErrorCode(error) === "23502") {
+    return "A required marketplace field is missing. Ask staff to check the checkout database schema.";
+  }
   if (
     (error instanceof MarketplaceError ||
       error instanceof MarketplaceRequestError ||

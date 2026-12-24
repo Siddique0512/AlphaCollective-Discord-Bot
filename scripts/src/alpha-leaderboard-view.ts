@@ -6,6 +6,24 @@ import {
 } from "discord.js";
 import { embedBorderColor } from "./embed-theme";
 
+// Discord limits full member requests. Startup and concurrent page clicks share
+// one fetch. The GuildMembers intent keeps this guild's member cache current.
+export function createLeaderboardMemberLoader<T>(
+  getGuild: () => Promise<{ members: { fetch(): Promise<unknown>; cache: T } }>,
+) {
+  let loading: Promise<T> | undefined;
+  return function loadMembers() {
+    loading ??= getGuild().then(async guild => {
+      await guild.members.fetch();
+      return guild.members.cache;
+    }).catch(error => {
+      loading = undefined;
+      throw error;
+    });
+    return loading;
+  };
+}
+
 export type LeaderboardEntry = {
   userId: string;
   username: string;

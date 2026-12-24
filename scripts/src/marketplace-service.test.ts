@@ -16,6 +16,7 @@ import {
   expireSoldOutMarketplaceItems,
   getNextMarketplaceCheckoutDeadline,
   getMarketplaceItem,
+  getActiveMarketplaceItems,
   getMarketplaceHistory,
   getMarketplaceSettings,
   getMarketplacePurchaseWallet,
@@ -67,6 +68,12 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       `"${schema}".`,
     );
     await control.query(isolatedMigration);
+    // Reproduce the legacy production constraints before testing wallet-free payment.
+    await control.query(`
+      ALTER TABLE "${schema}".alpha_marketplace_checkouts ALTER COLUMN wallet_network SET NOT NULL;
+      ALTER TABLE "${schema}".alpha_marketplace_purchases
+        ALTER COLUMN wallet_network SET NOT NULL, ALTER COLUMN wallet_ciphertext SET NOT NULL;
+    `);
     const walletFreeMigration = await readFile(
       new URL("../../docs/sql/alpha-marketplace-wallet-free-checkouts.sql", import.meta.url),
       "utf8",
@@ -493,7 +500,7 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       assert.equal((await rows("alpha_marketplace_checkouts"))[0]?.wallet_ciphertext, null);
     });
 
-    await t.test("sold-out listings expire after 24 hours without deleting purchase history", async () => {
+    await t.test("sold-out listings expire after seven days without deleting purchase history", async () => {
       await reset();
       await seedBalance("buyer", 100);
       const item = await addItem({ quantity: 1 });
@@ -503,6 +510,8 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
       assert.equal(result.item.status, "sold_out");
       assert.equal(result.item.updatedAt.getTime(), soldOutAt.getTime());
 
+      assert.equal(marketplaceSoldOutRetentionMs, 7 * 86_400_000);
+      assert.equal((await getActiveMarketplaceItems("isolated-market", databases[0]!))[0]?.status, "sold_out");
       const justBeforeExpiry = new Date(
         soldOutAt.getTime() + marketplaceSoldOutRetentionMs - 1,
       );
@@ -524,6 +533,7 @@ test("marketplace PostgreSQL transactions are atomic, idempotent, and isolated",
         "isolated-market",
       );
       assert.equal(expired.length, 1);
+      assert.deepEqual(await getActiveMarketplaceItems("isolated-market", databases[0]!), []);
       assert.equal(expired[0]?.status, "disabled");
       assert.equal(expired[0]?.messageId, `message-${item.id}`);
       assert.equal((await rows("alpha_marketplace_purchases")).length, 1);

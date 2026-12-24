@@ -57,8 +57,7 @@ export function buildMarketplaceMenuComponents(
 ) {
   const uniqueAvailable = new Map<number, AlphaMarketplaceItem>();
   for (const item of items) {
-    if (item.status !== "active") continue;
-    if (item.quantity !== null && item.quantity <= 0) continue;
+    if (item.status !== "active" && item.status !== "sold_out") continue;
     if (!uniqueAvailable.has(item.id)) {
       uniqueAvailable.set(item.id, item);
     }
@@ -232,9 +231,11 @@ function formatMarketplaceOptionLabel(item: AlphaMarketplaceItem) {
 }
 
 function formatMarketplaceOptionDescription(item: AlphaMarketplaceItem) {
-  const stock = item.quantity === null
-    ? "Unlimited"
-    : `${item.quantity.toLocaleString()} left`;
+  const stock = item.status === "sold_out" || item.quantity === 0
+    ? "Sold out"
+    : item.quantity === null
+      ? "Unlimited"
+      : `${item.quantity.toLocaleString()} left`;
   const summary = `${item.price.toLocaleString()} Alpha$ • ${stock}`;
   const note = item.description?.replace(/\s+/g, " ").trim();
   if (!note) return summary.slice(0, 100);

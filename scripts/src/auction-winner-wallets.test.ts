@@ -60,14 +60,11 @@ function fixture(customId: string, staff = false, userId = "123", address = wall
   return { mock, responses, modal: () => modal, isPrivate: () => privateReply };
 }
 
-test("public winner announcements expose the renamed controls without wallet addresses", () => {
+test("public winner announcements omit wallet prompts and controls", () => {
   const payload = buildAuctionWinnerPages(auction, [{ ...bid, username: "winner" }])[0]!;
-  assert.deepEqual(payload.components[0]?.components.map(button => {
-    const data = button.toJSON(); return "label" in data ? data.label : undefined;
-  }),
-    ["Submit Wallet", "Winner Wallet"]);
+  assert.deepEqual(payload.components, []);
   for (const wallet of wallets) assert.ok(!JSON.stringify(payload).includes(wallet.address));
-  assert.ok(JSON.stringify(payload).includes('"label":"Submit Wallet"'));
+  assert.doesNotMatch(JSON.stringify(payload), /Private Wallet Collection|Submit Wallet|Winner Wallet/);
 });
 
 test("only the winning member receives a private Submit Wallet button and network choices", async () => {

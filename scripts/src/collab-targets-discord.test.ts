@@ -191,6 +191,16 @@ function interactionBase(userId = collabTargetOwnerId, roleIds: string[] = []) {
   };
 }
 
+test("target setup distinguishes missing database storage from Discord access failures", async () => {
+  for (const [code, expected] of [["42P01", /migration/], [50013, /View Channel/]] as const) {
+    const { store } = mockStore([]);
+    store.getMessageReference = async () => { throw Object.assign(new Error(), { code }); };
+    const owner = interactionBase();
+    await handleCollabTargetSetupCommand(owner as never, fakeClient().client as never, "guild", store);
+    assert.match(String(owner.calls.at(-1)?.payload), expected);
+  }
+});
+
 test("target setup is owner-only, publishes one persistent embed, and deletes the old post when moved", async () => {
   const { store, getReference } = mockStore([baseTarget()]);
   const { client, calls } = fakeClient({ existingMessage: true });

@@ -60,10 +60,10 @@ test("X post links are constrained to direct HTTPS X status URLs", () => {
   );
 });
 
-test("raid slash command preserves singular and plural review aliases while keeping retired entries removed", () => {
+test("raid slash command keeps the singular review command while keeping retired entries removed", () => {
   const command = raidCommand();
   const subcommands = command.options?.map((option) => option.name) ?? [];
-  assert.deepEqual(subcommands, ["create", "edit", "end", "submissions", "submission"]);
+  assert.deepEqual(subcommands, ["create", "edit", "end", "submission"]);
   assert.equal(subcommands.includes("entries"), false);
   assert.equal(subcommands.includes("submition"), false);
   assert.equal(subcommands.includes("submission"), true);

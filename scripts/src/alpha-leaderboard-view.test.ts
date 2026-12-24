@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildLeaderboardMessage,
+  createLeaderboardMemberLoader,
   type LeaderboardEntry,
 } from "./alpha-leaderboard-view";
 
@@ -47,4 +48,22 @@ test("last page displays ranks 76 through 100 and disables Next", () => {
   assert.equal(view.embeds[0]?.data.footer?.text, "Page 4/4 · Top 100 holders");
   assert.equal(buttons[0]?.data.disabled, false);
   assert.equal(buttons[1]?.data.disabled, true);
+});
+
+test("startup and navigation share the live member cache and retry a failed fetch", async () => {
+  let attempts = 0;
+  const cache = new Set(["member"]);
+  const load = createLeaderboardMemberLoader(async () => ({
+    members: {
+      cache,
+      async fetch() {
+        if (++attempts === 1) throw new Error("gateway unavailable");
+      },
+    },
+  }));
+  await assert.rejects(load(), /gateway unavailable/);
+  await Promise.all([load(), load()]);
+  cache.add("new-member");
+  assert.ok((await load()).has("new-member"));
+  assert.equal(attempts, 2);
 });
