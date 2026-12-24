@@ -55,7 +55,7 @@ export function buildRaidEmbed(raid: AlphaRaid) {
       { name: "Reward pool", value: `**${amount(raid.remainingPool)}** of ${amount(raid.totalPool)} Alpha$ remaining` },
       ...(raid.assignRoleId ? [{ name: "Approval role", value: "Assigned after approval." }] : []),
     )
-    .setFooter({ text: open ? "Complete the tasks on X, then select Verify Completion to submit proof." : "Submissions are closed." });
+    .setFooter({ text: open ? "Complete the tasks on X, then select Verify to submit proof." : "Submissions are closed." });
 }
 
 export async function buildRaidAnnouncement(raid: AlphaRaid) {
@@ -85,7 +85,7 @@ export function buildActiveRaidsMessage(raids: AlphaRaid[]) {
       ...links,
       new ButtonBuilder()
         .setCustomId(`${raidButtonPrefix}:verify:${raid.id}`)
-        .setLabel(open ? "Verify Completion" : "Raid Closed")
+        .setLabel(open ? "Verify" : "Raid Closed")
         .setEmoji(open ? "☑️" : "🔒")
         .setStyle(open ? ButtonStyle.Success : ButtonStyle.Secondary)
         .setDisabled(!open),
@@ -352,3 +352,4 @@ export function buildRaidStatusMessage(
     );
   return { embeds: [embed], components: [] };
 }
+
