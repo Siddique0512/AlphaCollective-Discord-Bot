@@ -347,9 +347,6 @@ export async function submitRaidProof(input: {
     if (!requiresComment && comment) {
       throw new RaidError("This raid does not request a comment link.");
     }
-    if (requiresRepost && !repost) {
-      throw new RaidError("A direct link to your X repost is required for this raid.");
-    }
     if (!requiresRepost && repost) {
       throw new RaidError("This raid does not request a repost link.");
     }
@@ -360,10 +357,10 @@ export async function submitRaidProof(input: {
       throw new RaidError("Submit a direct link to your repost, not the original raid post.");
     }
     const likeProof = input.likeProof?.trim().replace(/^@/, "");
-    if (raid.task === "LIKE" && !likeProof) {
+    if (!requiresComment && !likeProof && !repost) {
       throw new RaidError("Enter the X username you used to like the post.");
     }
-    if (raid.task !== "LIKE" && input.likeProof) {
+    if (requiresComment && input.likeProof) {
       throw new RaidError("This raid does not request an X username field.");
     }
     if (likeProof && !/^[A-Za-z0-9_]{1,15}$/.test(likeProof)) {
@@ -720,3 +717,4 @@ export type RaidSubmissionDisplay = Pick<
   AlphaRaidSubmission,
   "id" | "raidId" | "userId" | "proofUrl" | "submittedAt"
 >;
+

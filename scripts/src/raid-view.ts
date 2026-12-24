@@ -213,7 +213,7 @@ export function buildRaidProofModal(raid: Pick<AlphaRaid, "id" | "task">) {
     .setCustomId(`${raidButtonPrefix}:proof:${raid.id}`)
     .setTitle("Submit Your X Task Proof");
   const inputs: TextInputBuilder[] = [];
-  if (raid.task === "LIKE") {
+  if (!raid.task.includes("COMMENT")) {
     inputs.push(
       new TextInputBuilder()
         .setCustomId("like_proof")
@@ -229,17 +229,6 @@ export function buildRaidProofModal(raid: Pick<AlphaRaid, "id" | "task">) {
       new TextInputBuilder()
         .setCustomId("proof_url")
         .setLabel("Direct link to your comment on X")
-        .setStyle(TextInputStyle.Short)
-        .setPlaceholder("https://x.com/username/status/123456")
-        .setMaxLength(500)
-        .setRequired(true),
-    );
-  }
-  if (raid.task.includes("REPOST")) {
-    inputs.push(
-      new TextInputBuilder()
-        .setCustomId("repost_url")
-        .setLabel("Direct link to your repost on X")
         .setStyle(TextInputStyle.Short)
         .setPlaceholder("https://x.com/username/status/123456")
         .setMaxLength(500)

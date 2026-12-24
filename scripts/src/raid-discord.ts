@@ -875,10 +875,7 @@ export async function handleRaidModal(
       proofUrl: raid.task.includes("COMMENT")
         ? interaction.fields.getTextInputValue("proof_url")
         : undefined,
-      repostUrl: raid.task.includes("REPOST")
-        ? interaction.fields.getTextInputValue("repost_url")
-        : undefined,
-      likeProof: raid.task === "LIKE"
+      likeProof: !raid.task.includes("COMMENT")
         ? interaction.fields.getTextInputValue("like_proof")
         : undefined,
     });
@@ -889,3 +886,4 @@ export async function handleRaidModal(
     await respondError(interaction, error, logger);
   }
 }
+

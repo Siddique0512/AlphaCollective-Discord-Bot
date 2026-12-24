@@ -201,11 +201,8 @@ test("raid proof modals request only fields required by the selected X tasks", (
       (id) => id !== "alpha-raid:proof:55",
     );
   assert.deepEqual(fieldIds("LIKE"), ["like_proof"]);
-  assert.deepEqual(fieldIds("LIKE+REPOST"), ["repost_url"]);
-  assert.deepEqual(fieldIds("LIKE+COMMENT+REPOST"), [
-    "proof_url",
-    "repost_url",
-  ]);
+  assert.deepEqual(fieldIds("LIKE+REPOST"), ["like_proof"]);
+  assert.deepEqual(fieldIds("LIKE+COMMENT+REPOST"), ["proof_url"]);
 });
 
 test("raid proof remains pending until staff approval; rewards are minted once within pool", async () => {
@@ -583,7 +580,7 @@ test("three pending entries change individually: one paid, one rejected, one rem
   }
 });
 
-test("comment and repost proof values persist separately under their raid", async () => {
+test("comment proof is sufficient for a repost raid and legacy repost proof is retained", async () => {
   const guildId = `raid-test-${randomUUID()}`;
   const raidIds: number[] = [];
   try {
@@ -604,10 +601,18 @@ test("comment and repost proof values persist separately under their raid", asyn
       proofUrl: "https://x.com/member/status/808080808",
       repostUrl: "https://x.com/member/status/909090909",
     });
+    const commentOnly = await submitRaidProof({
+      guildId,
+      raidId: raid.id,
+      userId: "member-with-comment-only",
+      proofUrl: "https://x.com/member/status/818181818",
+    });
+    assert.equal(commentOnly.repostUrl, null);
     const entries = await listRaidEntries(guildId, raid.id, 0);
-    assert.equal(entries.entries[0]?.proofUrl, "https://x.com/member/status/808080808");
-    assert.equal(entries.entries[0]?.repostUrl, "https://x.com/member/status/909090909");
-    assert.equal(entries.entries[0]?.status, "pending");
+    const legacyEntry = entries.entries.find(entry => entry.userId === "member-with-both-proofs");
+    assert.equal(legacyEntry?.proofUrl, "https://x.com/member/status/808080808");
+    assert.equal(legacyEntry?.repostUrl, "https://x.com/member/status/909090909");
+    assert.equal(legacyEntry?.status, "pending");
   } finally {
     for (const raidId of raidIds) {
       await db.delete(alphaRaidsTable).where(eq(alphaRaidsTable.id, raidId));
