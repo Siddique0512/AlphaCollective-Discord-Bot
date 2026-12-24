@@ -192,35 +192,16 @@ export function buildRaidEntriesMessage(
 }
 
 export function buildProofPrompt(raid: AlphaRaid) {
-  const requiresComment = raid.task.includes("COMMENT");
-  const requiresRepost = raid.task.includes("REPOST");
-  const tasks = raid.task.split("+").join(" + ");
-  const proofInstructions =
-    raid.task === "LIKE"
-      ? "Enter the X username used to like the post. Staff will verify the like manually."
-      : [
-          requiresComment ? "a direct link to your comment" : null,
-          requiresRepost ? "a direct link to your repost" : null,
-        ]
-          .filter(Boolean)
-          .join(" and ");
   const embed = new EmbedBuilder()
-    .setColor(embedBorderColor)
-    .setTitle("📋 Submit Your Proof")
-    .setDescription(
-      `**Tasks:** ${tasks}\n**X post:** [View post](${raid.postUrl})\n**Proof required:** ${proofInstructions}\n**Estimated reward:** ${raid.reward.toLocaleString()} Alpha$`,
-    )
-    .addFields({
-      name: "Review",
-      value:
-        "Your proof stays Pending until staff checks the selected tasks on X. A link or username alone does not earn a reward.",
-    });
+    .setColor(0x32c69b)
+    .setTitle(`Submit Proof · Raid #${raid.id}`)
+    .setDescription("Complete the raid task on X, then submit your proof below.");
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${raidButtonPrefix}:submit:${raid.id}`)
-      .setLabel(raid.task === "LIKE" ? "Submit Like Proof" : "Submit Proof")
-      .setEmoji("🔗")
-      .setStyle(ButtonStyle.Primary),
+      .setLabel("Submit Proof")
+      .setEmoji("☑️")
+      .setStyle(ButtonStyle.Success),
   );
   return { embeds: [embed], components: [row] };
 }
